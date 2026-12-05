@@ -1,0 +1,10 @@
+[package]
+name = "gilbreath-verifier"
+version = "0.1.0"
+edition = "2021"
+description = "High-speed segmented sieve and streaming O(K*N) time, O(K) memory Odlyzko {0, 2} barrier verifier for Gilbreath's Conjecture"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

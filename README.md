@@ -1,0 +1,47 @@
+# Gilbreath's Conjecture 4-Track Verification & Research Harness (`gilbreath-harness`)
+
+[![Verify](https://github.com/hoodbroskillson/gilbreath-harness/actions/workflows/verify.yml/badge.svg)](https://github.com/hoodbroskillson/gilbreath-harness/actions/workflows/verify.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+A modular, multi-track computational and formal verification harness for **Gilbreath's Conjecture** (Proth 1878; Gilbreath 1958), grounded in Odlyzko's $\{0, 2\}$-barrier reduction (1993) and the Chase–Hunter–Tao deterministic inverse theorem & Cramér random model (`arXiv:2607.08712`, July 2026).
+
+See [`docs/research/gilbreath-conjecture.md`](docs/research/gilbreath-conjecture.md) for primary-source research, computational verification milestones, and theoretical context.
+
+---
+
+## 4-Track Architecture
+
+| Track | Directory | Focus | Key Artifacts |
+| :--- | :--- | :--- | :--- |
+| **Track 1: Adversarial & Lyapunov** | `gilbreath_harness/adversarial/` | Z3/SAT synthesis of Gilbreath counterexamples and $\{0, d\}$-delay gadgets under Cramér-type gap bounds; Lyapunov potential-functional certifier; SHA-256 obstruction ledger. | `oracle.py`, `lyapunov.py`, `ledger.py` |
+| **Track 2: Continuous & Cramér** | `gilbreath_harness/continuous/` | Rigorous outward-rounded interval arithmetic for the continuous limiting model & Gilbreath expectation sequence; seeded Cramér random-model simulator and finite-sample tail bounds. | `interval_model.py`, `cramer_model.py`, `report.py` |
+| **Track 3: Formal & Streaming Verifier** | `gilbreath_harness/lean/`, `gilbreath_harness/rust_verifier/` | Zero-Mathlib, zero-`sorry` Lean 4 proof of Odlyzko's $\{0, 2\}$-barrier lemma and finite certificates; fast streaming prime-difference verifier. | `OdlyzkoBarrier.lean`, `cert_exporter.py`, `rust_verifier/` |
+| **Track 4: HL1 Bridge & CLI** | `gilbreath_harness/hl1_bridge/`, `gilbreath_harness/cli.py` | Fast segmented-sieve prime obstruction scanner (Odlyzko collapse depth $K(x)$, zero runs, shallow $\{0, d\}$-blocks at depths $1 \dots 10$) and HL1 admissible $k$-tuple $\to$ Gilbreath obstruction bridge. | `obstruction_scanner.py`, `ktuple_bridge.py`, `cli.py` |
+
+An independent zero-shared-code audit script lives at `gilbreath_harness/scripts/cold_start_referee.py`.
+
+---
+
+## Quickstart & Reproduction
+
+```bash
+uv sync --extra dev
+uv run pytest gilbreath_harness/tests/ -v
+uv run python gilbreath_harness/scripts/cold_start_referee.py
+```
+
+### CLI Examples
+
+```bash
+# Prime-difference obstruction scan (Track 4)
+uv run gilbreath scan-primes --limit 1000000
+
+# HL1 admissible k-tuple -> Gilbreath shallow-block bridge (Track 4)
+uv run gilbreath check-ktuple --offsets 0,2,6,8 --find-primes
+uv run gilbreath check-ktuple --depth 2 --kind 0d_block --length 6 --step 4
+
+# Tracks 1-3 hooks
+uv run gilbreath adversarial
+uv run gilbreath continuous
+uv run gilbreath verify
+```
