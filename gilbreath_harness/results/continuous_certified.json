@@ -13,7 +13,8 @@
     "exponential_1": {
       "distribution": "exponential",
       "parameters": {
-        "rate": "1"
+        "rate": "1",
+        "max_k": 4
       },
       "expectations": [
         {
@@ -54,6 +55,32 @@
             "certified": true
           },
           "exact_rational": "7/9"
+        },
+        {
+          "k": 3,
+          "interval": {
+            "lo": 0.7881944444444444,
+            "hi": 0.7881944444444445,
+            "lo_str": "0.788194444444444444444444444444",
+            "hi_str": "0.788194444444444444444444444445",
+            "width": 9.860761315262648e-32,
+            "precision_dps": 30,
+            "certified": true
+          },
+          "exact_rational": "227/288"
+        },
+        {
+          "k": 4,
+          "interval": {
+            "lo": 0.5382173463020709,
+            "hi": 0.538217346302071,
+            "lo_str": "0.538217346302070858560120931736",
+            "hi_str": "0.538217346302070858560120931737",
+            "width": 9.860761315262648e-32,
+            "precision_dps": 30,
+            "certified": true
+          },
+          "exact_rational": "778959731701/1447295850000"
         }
       ],
       "decay_ratios": [
@@ -82,6 +109,32 @@
             "certified": true
           },
           "certified_strictly_less_than_one": true
+        },
+        {
+          "transition": "e_3/e_2",
+          "interval": {
+            "lo": 1.013392857142857,
+            "hi": 1.0133928571428572,
+            "lo_str": "1.01339285714285714285714285714",
+            "hi_str": "1.01339285714285714285714285715",
+            "width": 5.9164567891575885e-31,
+            "precision_dps": 30,
+            "certified": true
+          },
+          "certified_strictly_less_than_one": false
+        },
+        {
+          "transition": "e_4/e_3",
+          "interval": {
+            "lo": 0.6828484393612176,
+            "hi": 0.6828484393612178,
+            "lo_str": "0.682848439361217653151166644669",
+            "hi_str": "0.682848439361217653151166644670",
+            "width": 2.9582283945787943e-31,
+            "precision_dps": 30,
+            "certified": true
+          },
+          "certified_strictly_less_than_one": true
         }
       ],
       "strict_decay_from_k": 2
@@ -92,7 +145,8 @@
         "support": [
           0,
           1
-        ]
+        ],
+        "max_k": 4
       },
       "expectations": [
         {
@@ -133,6 +187,32 @@
             "certified": true
           },
           "exact_rational": "1/4"
+        },
+        {
+          "k": 3,
+          "interval": {
+            "lo": 0.19629629629629627,
+            "hi": 0.1962962962962963,
+            "lo_str": "0.196296296296296296296296296296",
+            "hi_str": "0.196296296296296296296296296297",
+            "width": 2.465190328815662e-32,
+            "precision_dps": 30,
+            "certified": true
+          },
+          "exact_rational": "53/270"
+        },
+        {
+          "k": 4,
+          "interval": {
+            "lo": 0.1550520833333333,
+            "hi": 0.15505208333333334,
+            "lo_str": "0.155052083333333333333333333333",
+            "hi_str": "0.155052083333333333333333333334",
+            "width": 2.465190328815662e-32,
+            "precision_dps": 30,
+            "certified": true
+          },
+          "exact_rational": "2977/19200"
         }
       ],
       "decay_ratios": [
@@ -157,6 +237,32 @@
             "lo_str": "0.749999999999999999999999999999",
             "hi_str": "0.750000000000000000000000000001",
             "width": 1.9721522630525295e-31,
+            "precision_dps": 30,
+            "certified": true
+          },
+          "certified_strictly_less_than_one": true
+        },
+        {
+          "transition": "e_3/e_2",
+          "interval": {
+            "lo": 0.7851851851851851,
+            "hi": 0.7851851851851852,
+            "lo_str": "0.785185185185185185185185185185",
+            "hi_str": "0.785185185185185185185185185186",
+            "width": 9.860761315262648e-32,
+            "precision_dps": 30,
+            "certified": true
+          },
+          "certified_strictly_less_than_one": true
+        },
+        {
+          "transition": "e_4/e_3",
+          "interval": {
+            "lo": 0.7898879716981132,
+            "hi": 0.7898879716981133,
+            "lo_str": "0.789887971698113207547169811320",
+            "hi_str": "0.789887971698113207547169811321",
+            "width": 3.944304526105059e-31,
             "precision_dps": 30,
             "certified": true
           },
@@ -765,6 +871,134 @@
       1,
       2
     ]
+  },
+  "correlated_exp_hoeffding_sequence": {
+    "distribution": "exponential_1_correlated_trunc_B16",
+    "max_depth": 8,
+    "num_samples": 4000,
+    "delta_per_depth": 1.1111111111111112e-05,
+    "union_delta": 0.0001,
+    "seed": 202607,
+    "rows": [
+      {
+        "k": 0,
+        "empirical_mean": 1.0262732154508691,
+        "hoeffding_interval": {
+          "lo": 0.404000937299323,
+          "hi": 1.6485474067003856,
+          "lo_str": "0.404000937299323069651271744817",
+          "hi_str": "1.64854740670038543022125763601",
+          "width": 1.2445464694010624,
+          "precision_dps": 30,
+          "certified": true
+        }
+      },
+      {
+        "k": 1,
+        "empirical_mean": 1.0130095858551793,
+        "hoeffding_interval": {
+          "lo": 0.3907373077036332,
+          "hi": 1.635285690202666,
+          "lo_str": "0.390737307703633239852528113999",
+          "hi_str": "1.63528569020266582782746073937",
+          "width": 1.2445483824990327,
+          "precision_dps": 30,
+          "certified": true
+        }
+      },
+      {
+        "k": 2,
+        "empirical_mean": 0.7686055889902541,
+        "hoeffding_interval": {
+          "lo": 0.14633331083870801,
+          "hi": 1.390883606435711,
+          "lo_str": "0.146333310838708040590908077149",
+          "hi_str": "1.39088360643571085597078743670",
+          "width": 1.244550295597003,
+          "precision_dps": 30,
+          "certified": true
+        }
+      },
+      {
+        "k": 3,
+        "empirical_mean": 0.7791065722742698,
+        "hoeffding_interval": {
+          "lo": 0.15683429412272373,
+          "hi": 1.4013865028176968,
+          "lo_str": "0.156834294122723759712292868073",
+          "hi_str": "1.40138650281769680249711896180",
+          "width": 1.2445522086949732,
+          "precision_dps": 30,
+          "certified": true
+        }
+      },
+      {
+        "k": 4,
+        "empirical_mean": 0.5410917880754134,
+        "hoeffding_interval": {
+          "lo": 0.0,
+          "hi": 1.1633736317168106,
+          "lo_str": "0",
+          "hi_str": "1.16337363171681056381117788919",
+          "width": 1.1633736317168106,
+          "precision_dps": 30,
+          "certified": true
+        }
+      },
+      {
+        "k": 5,
+        "empirical_mean": 0.5462167694024557,
+        "hoeffding_interval": {
+          "lo": 0.0,
+          "hi": 1.1685005261418233,
+          "lo_str": "0",
+          "hi_str": "1.16850052614182310179100649044",
+          "width": 1.1685005261418233,
+          "precision_dps": 30,
+          "certified": true
+        }
+      },
+      {
+        "k": 6,
+        "empirical_mean": 0.4449236880968997,
+        "hoeffding_interval": {
+          "lo": 0.0,
+          "hi": 1.0672093579342374,
+          "lo_str": "0",
+          "hi_str": "1.06720935793423735275022182147",
+          "width": 1.0672093579342374,
+          "precision_dps": 30,
+          "certified": true
+        }
+      },
+      {
+        "k": 7,
+        "empirical_mean": 0.48296525135388446,
+        "hoeffding_interval": {
+          "lo": 0.0,
+          "hi": 1.1052528342891925,
+          "lo_str": "0",
+          "hi_str": "1.10525283428919234741577304092",
+          "width": 1.1052528342891925,
+          "precision_dps": 30,
+          "certified": true
+        }
+      },
+      {
+        "k": 8,
+        "empirical_mean": 0.3078353339117102,
+        "hoeffding_interval": {
+          "lo": 0.0,
+          "hi": 0.9301248299449884,
+          "lo_str": "0",
+          "hi_str": "0.930124829944988309335697741775",
+          "width": 0.9301248299449884,
+          "precision_dps": 30,
+          "certified": true
+        }
+      }
+    ],
+    "certified_strict_decay_steps": []
   },
   "cramer_random_model": {
     "n_terms": 2000,

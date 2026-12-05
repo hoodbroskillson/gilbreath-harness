@@ -19,6 +19,7 @@ from gilbreath_harness.continuous.interval_model import (
     certify_geom_tail_bounds,
     certify_bin_operator_step,
     certify_uniform_gilbreath_hoeffding,
+    certify_exp_gilbreath_hoeffding,
     certify_hoeffding_interval,
 )
 from gilbreath_harness.continuous.cramer_model import (
@@ -49,6 +50,7 @@ __all__ = [
     "certify_geom_tail_bounds",
     "certify_bin_operator_step",
     "certify_uniform_gilbreath_hoeffding",
+    "certify_exp_gilbreath_hoeffding",
     "certify_hoeffding_interval",
     "CramerTrialResult",
     "CramerEnsembleResult",

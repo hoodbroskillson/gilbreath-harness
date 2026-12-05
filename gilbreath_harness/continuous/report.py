@@ -13,6 +13,7 @@ from gilbreath_harness.continuous.cramer_model import run_cramer_ensemble
 from gilbreath_harness.continuous.interval_model import (
     DEFAULT_DPS,
     certify_bin_operator_step,
+    certify_exp_gilbreath_hoeffding,
     certify_exp_tail_bounds,
     certify_geom_tail_bounds,
     certify_uniform_gilbreath_hoeffding,
@@ -35,8 +36,8 @@ def build_certified_report(
     exp_cutoff: float = 12.0,
 ) -> dict[str, Any]:
     """Run all certified interval models and Cramér ensemble analyses into one dict."""
-    exp_exact = exact_gilbreath_expectations("exponential", rate=1, dps=dps)
-    unif_exact = exact_gilbreath_expectations("uniform", dps=dps)
+    exp_exact = exact_gilbreath_expectations("exponential", rate=1, max_k=4, dps=dps)
+    unif_exact = exact_gilbreath_expectations("uniform", max_k=4, dps=dps)
     geom_p10 = exact_gilbreath_expectations("geometric_scaled", p=Fraction(1, 10), dps=dps)
     geom_p100 = exact_gilbreath_expectations("geometric_scaled", p=Fraction(1, 100), dps=dps)
 
@@ -51,6 +52,14 @@ def build_certified_report(
 
     hoeffding_seq = certify_uniform_gilbreath_hoeffding(
         max_depth=hoeffding_max_depth,
+        num_samples=hoeffding_samples,
+        delta=1e-4,
+        seed=seed,
+        dps=dps,
+    )
+    exp_hoeffding_seq = certify_exp_gilbreath_hoeffding(
+        max_depth=hoeffding_max_depth,
+        cutoff=16.0,
         num_samples=hoeffding_samples,
         delta=1e-4,
         seed=seed,
@@ -94,6 +103,7 @@ def build_certified_report(
             "geometric_p_1_10": geom_tails,
         },
         "correlated_uniform_hoeffding_sequence": hoeffding_seq.to_dict(),
+        "correlated_exp_hoeffding_sequence": exp_hoeffding_seq.to_dict(),
         "cramer_random_model": cramer_ens.to_dict(include_trials=False),
     }
 

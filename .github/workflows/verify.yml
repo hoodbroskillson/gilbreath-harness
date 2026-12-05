@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 jobs:
   verify-python:
@@ -38,3 +39,22 @@ jobs:
       - name: Run Rust streaming verifier tests
         working-directory: gilbreath_harness/rust_verifier
         run: cargo test --release
+
+  verify-lean:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Lean 4 via elan
+        run: |
+          curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain leanprover/lean4:stable
+          echo "$HOME/.elan/bin" >> $GITHUB_PATH
+
+      - name: Check Lean version
+        run: lean --version
+
+      - name: Type-check OdlyzkoBarrier.lean and finite certificates (N=100, N=10000)
+        run: |
+          lean gilbreath_harness/lean/OdlyzkoBarrier.lean
+          lean gilbreath_harness/lean/GilbreathCert100.lean
+          lean gilbreath_harness/lean/GilbreathCert10000.lean

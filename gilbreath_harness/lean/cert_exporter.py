@@ -86,29 +86,75 @@ def compute_minimal_barrier_k(primes: list[int]) -> tuple[int, int]:
     raise ValueError("No {0, 2} barrier found within the provided primes.")
 
 
+def _render_prime_list_defs(n_primes: int, primes: list[int], chunk_size: int = 400) -> str:
+    """Render `primes_{n_primes} : List Nat`.
+
+    For small N (<= chunk_size), emits a single flat list literal.
+    For large N (> chunk_size, e.g. N = 10,000+), emits chunked sublists concatenated via
+    `List.flatten` so Lean 4 elaborates cleanly without hitting `maxRecDepth`.
+    """
+    if len(primes) <= chunk_size:
+        lines = [
+            ", ".join(str(p) for p in primes[i : i + 10])
+            for i in range(0, len(primes), 10)
+        ]
+        body = ",\n  ".join(lines)
+        return (
+            f"/-- The first {n_primes} prime numbers (0-indexed: `p_0 = 2`, ..., `p_{n_primes - 1} = {primes[-1]}`). -/\n"
+            f"def primes_{n_primes} : List Nat := [\n"
+            f"  {body}\n"
+            f"]"
+        )
+
+    chunk_defs: list[str] = []
+    chunk_names: list[str] = []
+    for idx, start in enumerate(range(0, len(primes), chunk_size)):
+        sub = primes[start : start + chunk_size]
+        cname = f"primes_{n_primes}_chunk_{idx}"
+        chunk_names.append(cname)
+        lines = [
+            ", ".join(str(p) for p in sub[i : i + 10])
+            for i in range(0, len(sub), 10)
+        ]
+        body = ",\n  ".join(lines)
+        chunk_defs.append(f"private def {cname} : List Nat := [\n  {body}\n]")
+
+    chunk_list = ", ".join(chunk_names)
+    return (
+        "\n\n".join(chunk_defs)
+        + "\n\n"
+        + f"/-- The first {n_primes} prime numbers (0-indexed: `p_0 = 2`, ..., `p_{n_primes - 1} = {primes[-1]}`). -/\n"
+        + f"def primes_{n_primes} : List Nat :=\n"
+        + f"  List.flatten [{chunk_list}]"
+    )
+
+
 def render_lean_certificate(
     n_primes: int = 100,
     tactic: Literal["decide", "native_decide"] = "decide",
     standalone: bool = True,
+    use_fast_kernel: bool | None = None,
 ) -> tuple[str, int, int, int]:
     """
     Render a `sorry`-free Core Lean 4 finite verification certificate for the first `n_primes` primes.
+
+    When `use_fast_kernel` is True (default for `n_primes > 200`), uses the tail-recursive
+    O(K * N) `verifyOdlyzkoCertFast` kernel and chunked prime lists so `N = 10,000+` primes
+    type-check smoothly under `native_decide`, and also emits a DeepMind
+    `FormalConjectures/Wikipedia/Gilbreath.lean`-compatible theorem.
 
     Returns (lean_source, max_prime, barrier_k, barrier_m).
     """
     if tactic not in ("decide", "native_decide"):
         raise ValueError(f"Unsupported tactic: {tactic}")
 
+    fast = (n_primes > 200) if use_fast_kernel is None else use_fast_kernel
+
     primes = first_n_primes(n_primes)
     barrier_k, barrier_m = compute_minimal_barrier_k(primes)
     max_prime = primes[-1]
 
-    # Format prime list neatly (10 primes per line)
-    chunks = [
-        ", ".join(str(p) for p in primes[i : i + 10])
-        for i in range(0, len(primes), 10)
-    ]
-    prime_list_body = ",\n  ".join(chunks)
+    prime_defs = _render_prime_list_defs(n_primes, primes)
 
     header = (
         "/-\n"
@@ -116,6 +162,7 @@ def render_lean_certificate(
         f"  Primes: p_0 = 2 .. p_{n_primes - 1} = {max_prime}\n"
         f"  Odlyzko {{0, 2}} Barrier Depth: K = {barrier_k}, Barrier Length: m = {barrier_m}\n"
         f"  Certified Rows: 1 <= k <= {barrier_k + barrier_m} (= N - 1)\n"
+        f"  Kernel: {'verifyOdlyzkoCertFast (O(K*N) tail-recursive)' if fast else 'verifyOdlyzkoCert'}\n"
         "  Zero Mathlib dependencies, zero `sorry`.\n"
         "-/\n\n"
     )
@@ -126,22 +173,35 @@ def render_lean_certificate(
     else:
         prelude = header + "import OdlyzkoBarrier\n\nnamespace GilbreathCert\nopen Gilbreath\n\n"
 
-    cert_body = f"""/-- The first {n_primes} prime numbers (0-indexed: `p_0 = 2`, ..., `p_{n_primes - 1} = {max_prime}`). -/
-def primes_{n_primes} : List Nat := [
-  {prime_list_body}
-]
+    checker = "verifyOdlyzkoCertFast" if fast else "verifyOdlyzkoCert"
+    sound_thm = "verifyOdlyzkoCertFast_sound" if fast else "verifyOdlyzkoCert_sound"
+
+    fc_block = ""
+    if fast:
+        fc_block = f"""
+/-- DeepMind `FormalConjectures/Wikipedia/Gilbreath.lean`-compatible theorem:
+    for any infinite prime sequence `p : Nat → Nat` agreeing with `primes_{n_primes}`,
+    `GilbreathPrefixHolds p {n_primes - 1}` holds. -/
+theorem gilbreath_verified_{n_primes}_formal_conjectures
+    (p : Nat → Nat)
+    (hagree : ∀ n, n < primes_{n_primes}.length → p n = listGet primes_{n_primes} n) :
+    GilbreathPrefixHolds p {n_primes - 1} := by
+  exact verifyOdlyzkoCertFast_sound_formal_conjectures p primes_{n_primes} {barrier_k} {barrier_m} primes_{n_primes}_cert_ok hagree
+"""
+
+    cert_body = f"""{prime_defs}
 
 /-- Computable certificate check via Odlyzko's {{0, 2}} Barrier at row `K = {barrier_k}`. -/
 theorem primes_{n_primes}_cert_ok :
-    verifyOdlyzkoCert primes_{n_primes} {barrier_k} {barrier_m} = true := by
+    {checker} primes_{n_primes} {barrier_k} {barrier_m} = true := by
   {tactic}
 
 /-- Machine-checked finite verification of Gilbreath's Conjecture for the first {n_primes} primes:
     for every `1 ≤ k ≤ {n_primes - 1}`, `d (listGet primes_{n_primes}) k 0 = 1`. -/
 theorem gilbreath_verified_{n_primes} :
     ∀ k, 1 ≤ k → k ≤ {n_primes - 1} → d (listGet primes_{n_primes}) k 0 = 1 := by
-  exact verifyOdlyzkoCert_sound primes_{n_primes} {barrier_k} {barrier_m} primes_{n_primes}_cert_ok
-
+  exact {sound_thm} primes_{n_primes} {barrier_k} {barrier_m} primes_{n_primes}_cert_ok
+{fc_block}
 end GilbreathCert
 """
     return prelude + cert_body, max_prime, barrier_k, barrier_m
@@ -179,12 +239,14 @@ def export_certificate(
     tactic: Literal["decide", "native_decide"] = "decide",
     standalone: bool = True,
     run_lean: bool = True,
+    use_fast_kernel: bool | None = None,
 ) -> CertificateResult:
     """Export the Lean 4 certificate to disk and optionally type-check with `lean`."""
     source, max_prime, barrier_k, barrier_m = render_lean_certificate(
         n_primes=n_primes,
         tactic=tactic,
         standalone=standalone,
+        use_fast_kernel=use_fast_kernel,
     )
     if output_path is None:
         output_path = LEAN_DIR / f"GilbreathCert{n_primes}.lean"
@@ -242,6 +304,7 @@ def main() -> None:
     parser.add_argument("--tactic", choices=("decide", "native_decide"), default="decide", help="Proof tactic for kernel check.")
     parser.add_argument("--no-standalone", action="store_true", help="Import OdlyzkoBarrier instead of inlining.")
     parser.add_argument("--no-check", action="store_true", help="Skip running `lean` even if installed.")
+    parser.add_argument("--fast-kernel", action="store_true", help="Force tail-recursive O(K*N) verifyOdlyzkoCertFast kernel.")
     args = parser.parse_args()
 
     res = export_certificate(
@@ -250,6 +313,7 @@ def main() -> None:
         tactic=args.tactic,
         standalone=not args.no_standalone,
         run_lean=not args.no_check,
+        use_fast_kernel=True if args.fast_kernel else None,
     )
     print(json.dumps(asdict(res), indent=2))
 

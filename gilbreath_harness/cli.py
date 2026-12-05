@@ -228,6 +228,38 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_campaign(args: argparse.Namespace) -> int:
+    """Run the autonomous Tracks 1 + 4 Chase-Hunter-Tao obstruction campaign."""
+    from .campaign import run_full_campaign
+
+    c_vals = tuple(float(x.strip()) for x in args.c_values.split(",") if x.strip())
+    limits = _parse_int_csv(args.limits)
+    out = None if args.no_save else args.output
+    report = run_full_campaign(
+        output_path=out,
+        c_values=c_vals,
+        prime_limits=limits,
+        max_scan_depth=args.max_depth,
+        z3_max_length=args.z3_max_length,
+    )
+    if args.json:
+        print(json.dumps(report, indent=2))
+        return 0
+    s1 = report["cramer_threshold_sweep_prefix_2_3"]
+    s2 = report["cramer_threshold_sweep_prefix_primes_5"]
+    print(f"=== Chase-Hunter-Tao Obstruction Campaign ({report['elapsed_s']}s) ===")
+    print(f"Cramer threshold (2,3):          min broken C = {s1['critical_threshold_c_min_broken']} (unbroken <= {s1['highest_c_unbroken']})")
+    print(f"Cramer threshold (2,3,5,7,11):   min broken C = {s2['critical_threshold_c_min_broken']} (unbroken <= {s2['highest_c_unbroken']})")
+    for sc in report["deep_prime_obstruction_scan"]["scales"]:
+        print(
+            f"  x={sc['limit']:>11,}: pi={sc['prime_count']:>9,}, max_gap={sc['max_gap']:>3}, "
+            f"K={sc['collapse_depth']:>3}, K/max_gap={sc['collapse_to_max_gap_ratio']:.4f}"
+        )
+    if out is not None:
+        print(f"Saved JSON report to {out}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="gilbreath_harness",
@@ -278,6 +310,30 @@ def build_parser() -> argparse.ArgumentParser:
     p_ver.add_argument("--run-lean", action="store_true", help="Type-check OdlyzkoBarrier.lean with lean if installed.")
     p_ver.add_argument("--json", action="store_true", help="Output structured JSON.")
     p_ver.set_defaults(func=_cmd_verify)
+
+    # Tracks 1 + 4 Autonomous Campaign
+    p_camp = sub.add_parser(
+        "campaign",
+        help="Run the Tracks 1+4 Cramér threshold sweep and deep prime obstruction scan.",
+    )
+    p_camp.add_argument(
+        "--c-values",
+        type=str,
+        default="0.4,0.6,0.8,0.9,1.0,1.1,1.2,1.3,1.4,1.5,1.6,1.8,2.0",
+        help="Comma-separated Cramér constants C to sweep.",
+    )
+    p_camp.add_argument(
+        "--limits",
+        type=str,
+        default="10000,100000,1000000,10000000",
+        help="Comma-separated prime limits x to scan.",
+    )
+    p_camp.add_argument("--max-depth", type=int, default=20, help="Max row depth for obstruction scan (default: 20).")
+    p_camp.add_argument("--z3-max-length", type=int, default=14, help="Max sequence length for exact Z3 sweep (default: 14).")
+    p_camp.add_argument("--output", type=str, default="gilbreath_harness/results/obstruction_campaign.json", help="Output JSON path.")
+    p_camp.add_argument("--no-save", action="store_true", help="Do not write JSON report to disk.")
+    p_camp.add_argument("--json", action="store_true", help="Print JSON report to stdout.")
+    p_camp.set_defaults(func=_cmd_campaign)
 
     return parser
 

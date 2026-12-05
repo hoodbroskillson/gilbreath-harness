@@ -27,6 +27,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Context, Decimal, ROUND_CEILING, ROUND_FLOOR
 from fractions import Fraction
+import itertools
 import math
 from typing import Any, Sequence
 
@@ -269,41 +270,235 @@ class ExactExpectationResult:
         }
 
 
+# ---------------------------------------------------------------------------
+# Exact simplicial-cone rational integrator for correlated e_k (k <= 4)
+# ---------------------------------------------------------------------------
+
+
+def _det_fraction_cols(cols: Sequence[tuple[Fraction, ...]]) -> Fraction:
+    """Exact |det(cols)| in rational arithmetic via Gaussian elimination."""
+    k = len(cols)
+    mat = [[cols[c][r] for c in range(k)] for r in range(k)]
+    det = Fraction(1)
+    for i in range(k):
+        piv = next((r for r in range(i, k) if mat[r][i] != 0), None)
+        if piv is None:
+            return Fraction(0)
+        if piv != i:
+            mat[i], mat[piv] = mat[piv], mat[i]
+            det = -det
+        det *= mat[i][i]
+        inv = Fraction(1) / mat[i][i]
+        for r in range(i + 1, k):
+            fac = mat[r][i] * inv
+            if fac != 0:
+                for c in range(i, k):
+                    mat[r][c] -= fac * mat[i][c]
+    return abs(det)
+
+
+def _dot_frac(a: tuple[Fraction, ...], b: tuple[Fraction, ...]) -> Fraction:
+    return sum((x * y for x, y in zip(a, b)), Fraction(0))
+
+
+def _edge_intersection_ray(
+    rp: tuple[Fraction, ...],
+    sp: Fraction,
+    rn: tuple[Fraction, ...],
+    sn: Fraction,
+) -> tuple[Fraction, ...]:
+    """Positive combination (-sn)*rp + sp*rn lying on the hyperplane (sp > 0, sn < 0)."""
+    return tuple((-sn) * x + sp * y for x, y in zip(rp, rn))
+
+
+def _split_simplicial_cone(
+    rays: tuple[tuple[Fraction, ...], ...],
+    hyperplane: tuple[Fraction, ...],
+) -> tuple[list[tuple[tuple[Fraction, ...], ...]], list[tuple[tuple[Fraction, ...], ...]]]:
+    """Partition a k-dimensional simplicial cone by `hyperplane . S >= 0` vs `<= 0`.
+
+    Supports all splits for k <= 4 (including the 2-vs-2 triangular prism into 3 simplices).
+    """
+    vals = [_dot_frac(hyperplane, r) for r in rays]
+    pos = [i for i, v in enumerate(vals) if v > 0]
+    neg = [i for i, v in enumerate(vals) if v < 0]
+    zer = [i for i, v in enumerate(vals) if v == 0]
+
+    if not neg:
+        return [rays], []
+    if not pos:
+        return [], [rays]
+
+    z_rays = [rays[i] for i in zer]
+
+    if len(pos) == 1:
+        p = pos[0]
+        rp, sp = rays[p], vals[p]
+        us = [_edge_intersection_ray(rp, sp, rays[n], vals[n]) for n in neg]
+        pos_cones = [tuple([rp] + z_rays + us)]
+        neg_cones = [
+            tuple(z_rays + us[: idx + 1] + [rays[n] for n in neg[idx:]])
+            for idx in range(len(neg))
+        ]
+        return pos_cones, neg_cones
+
+    if len(neg) == 1:
+        n = neg[0]
+        rn, sn = rays[n], vals[n]
+        us = [_edge_intersection_ray(rays[p], vals[p], rn, sn) for p in pos]
+        neg_cones = [tuple([rn] + z_rays + us)]
+        pos_cones = [
+            tuple(z_rays + us[: idx + 1] + [rays[p] for p in pos[idx:]])
+            for idx in range(len(pos))
+        ]
+        return pos_cones, neg_cones
+
+    if len(pos) == 2 and len(neg) == 2:
+        p1, p2 = pos
+        n1, n2 = neg
+        rp1, rp2 = rays[p1], rays[p2]
+        rn1, rn2 = rays[n1], rays[n2]
+        u11 = _edge_intersection_ray(rp1, vals[p1], rn1, vals[n1])
+        u12 = _edge_intersection_ray(rp1, vals[p1], rn2, vals[n2])
+        u21 = _edge_intersection_ray(rp2, vals[p2], rn1, vals[n1])
+        u22 = _edge_intersection_ray(rp2, vals[p2], rn2, vals[n2])
+        pos_cones = [
+            tuple(z_rays + [rp1, u11, u12, rp2]),
+            tuple(z_rays + [u11, u12, rp2, u22]),
+            tuple(z_rays + [u11, rp2, u21, u22]),
+        ]
+        neg_cones = [
+            tuple(z_rays + [rn1, u11, u21, rn2]),
+            tuple(z_rays + [u11, u21, rn2, u22]),
+            tuple(z_rays + [u11, rn2, u12, u22]),
+        ]
+        return pos_cones, neg_cones
+
+    raise ValueError(f"Unsupported simplicial cone split: |pos|={len(pos)}, |neg|={len(neg)}")
+
+
+def _exact_correlated_ek_simplicial(k: int, rates: tuple[Fraction, ...]) -> tuple[Fraction, Fraction]:
+    """Compute exact rational E[X_k(1)] and total probability mass over order-statistic cones.
+
+    For i.i.d. Exp(1), order-statistic spacings S_m = Y_(m+1) - Y_(m) (m=1..k) are
+    independent Exp(k + 1 - m). For i.i.d. Uniform(0, 1), by Dirichlet/Exponential
+    scale invariance, E_Unif[X_k(1)] = E_{i.i.d. Exp(1) spacings}[X_k(1)] / (k + 2).
+
+    Returns (exact_expectation, total_probability_mass). Exactness of the triangulation
+    is self-certified by `total_probability_mass == Fraction(1, 1)`.
+    """
+    if k < 1 or k > 4:
+        raise ValueError("Simplicial cone exact integrator supports 1 <= k <= 4.")
+    if len(rates) != k:
+        raise ValueError("rates must have length k.")
+
+    prod_lam = Fraction(1)
+    for lam in rates:
+        prod_lam *= lam
+
+    e_basis = tuple(
+        tuple(Fraction(1 if i == j else 0) for j in range(k))
+        for i in range(k)
+    )
+    total_exp = Fraction(0)
+    total_prob = Fraction(0)
+    n_perms = 0
+
+    for perm in itertools.permutations(range(k + 1)):
+        n_perms += 1
+        row0 = [
+            tuple(Fraction(1 if r < perm[j] else 0) for r in range(k))
+            for j in range(k + 1)
+        ]
+        row1: list[tuple[Fraction, ...]] = []
+        for j in range(k):
+            if perm[j + 1] > perm[j]:
+                row1.append(tuple(a - b for a, b in zip(row0[j + 1], row0[j])))
+            else:
+                row1.append(tuple(b - a for a, b in zip(row0[j + 1], row0[j])))
+
+        states: list[tuple[tuple[tuple[Fraction, ...], ...], list[tuple[Fraction, ...]]]] = [
+            (e_basis, row1)
+        ]
+        for _depth in range(2, k + 1):
+            next_states: list[tuple[tuple[tuple[Fraction, ...], ...], list[tuple[Fraction, ...]]]] = []
+            for cone, cur_row in states:
+                partial: list[tuple[tuple[tuple[Fraction, ...], ...], list[tuple[Fraction, ...]]]] = [
+                    (cone, [])
+                ]
+                for j in range(len(cur_row) - 1):
+                    diff_vec = tuple(a - b for a, b in zip(cur_row[j + 1], cur_row[j]))
+                    neg_diff = tuple(-x for x in diff_vec)
+                    new_partial: list[
+                        tuple[tuple[tuple[Fraction, ...], ...], list[tuple[Fraction, ...]]]
+                    ] = []
+                    for c, acc in partial:
+                        pos_c, neg_c = _split_simplicial_cone(c, diff_vec)
+                        for sub in pos_c:
+                            new_partial.append((sub, acc + [diff_vec]))
+                        for sub in neg_c:
+                            new_partial.append((sub, acc + [neg_diff]))
+                    partial = new_partial
+                next_states.extend(partial)
+            states = next_states
+
+        for cone, final_row in states:
+            v = final_row[0]
+            det = _det_fraction_cols(cone)
+            alphas = [_dot_frac(rates, r) for r in cone]
+            denom = Fraction(1)
+            for a in alphas:
+                denom *= a
+            prob = prod_lam * det / denom
+            mean_val = sum((_dot_frac(v, r) / a for r, a in zip(cone, alphas)), Fraction(0))
+            total_prob += prob
+            total_exp += prob * mean_val
+
+    return total_exp / Fraction(n_perms), total_prob / Fraction(n_perms)
+
+
 def exact_gilbreath_expectations(
     distribution: str,
     *,
     rate: Fraction | int = 1,
     p: Fraction | None = None,
+    max_k: int = 2,
     dps: int = DEFAULT_DPS,
 ) -> ExactExpectationResult:
     """Compute rigorous outward-rounded enclosures of exact e_k = E[X_k(1)].
 
     Supported distributions:
-    - ``"exponential"``: X_0 ~ Exp(rate).
-        e_0 = 1/rate, e_1 = 1/rate, e_2 = 7/(9*rate).
-    - ``"uniform"``: X_0 ~ Uniform(0, 1).
-        e_0 = 1/2, e_1 = 1/3, e_2 = 1/4.
-    - ``"geometric_scaled"``: X_0 = p * G where G ~ Geom(p) on {1, 2, ...} (E[X_0] = 1).
-        e_0 = 1, e_1 = 2(1-p)/(2-p), and exact e_2(p) via order-statistic spacing law.
+    - ``"exponential"``: X_0 ~ Exp(rate), exact for 0 <= k <= max_k (max_k <= 4):
+        e_0 = 1/rate, e_1 = 1/rate, e_2 = 7/(9*rate),
+        e_3 = 227/(288*rate) (notably e_3 > e_2 by +1/(96*rate)!),
+        e_4 = 778959731701/(1447295850000*rate).
+    - ``"uniform"``: X_0 ~ Uniform(0, 1), exact for 0 <= k <= max_k (max_k <= 4):
+        e_0 = 1/2, e_1 = 1/3, e_2 = 1/4, e_3 = 53/270, e_4 = 2977/19200.
+    - ``"geometric_scaled"``: X_0 = p * G where G ~ Geom(p) on {1, 2, ...} (E[X_0] = 1):
+        e_0 = 1, e_1 = 2(1-p)/(2-p).
     """
     _set_iv_dps(dps)
     dist = distribution.lower()
 
     if dist == "exponential":
+        if max_k < 1 or max_k > 4:
+            raise ValueError("max_k for exponential must be in 1..4.")
         lam = Fraction(rate)
         if lam <= 0:
             raise ValueError("Exponential rate must be positive.")
-        rationals: list[Fraction | None] = [
-            Fraction(1, 1) / lam,
-            Fraction(1, 1) / lam,
-            Fraction(7, 9) / lam,
-        ]
-        intervals = [CertifiedInterval.from_fraction(q, dps) for q in rationals]
+        rationals: list[Fraction | None] = [Fraction(1, 1) / lam]
+        for k in range(1, max_k + 1):
+            exp_rates = tuple(Fraction(k - i) for i in range(k))
+            val, prob = _exact_correlated_ek_simplicial(k, exp_rates)
+            if prob != Fraction(1, 1):
+                raise RuntimeError(f"Simplicial partition-of-unity failed at k={k}: prob={prob}")
+            rationals.append(val / lam)
+        intervals = [CertifiedInterval.from_fraction(q, dps) for q in rationals if q is not None]
         ratios = [intervals[k + 1] / intervals[k] for k in range(len(intervals) - 1)]
         strict_k = next((k + 1 for k, r in enumerate(ratios) if r.raw.b < 1), None)
         return ExactExpectationResult(
             distribution="exponential",
-            parameters={"rate": str(lam)},
+            parameters={"rate": str(lam), "max_k": max_k},
             expectations=intervals,
             exact_rationals=rationals,
             decay_ratios=ratios,
@@ -311,13 +506,21 @@ def exact_gilbreath_expectations(
         )
 
     if dist == "uniform":
-        rationals = [Fraction(1, 2), Fraction(1, 3), Fraction(1, 4)]
-        intervals = [CertifiedInterval.from_fraction(q, dps) for q in rationals]
+        if max_k < 1 or max_k > 4:
+            raise ValueError("max_k for uniform must be in 1..4.")
+        rationals = [Fraction(1, 2)]
+        for k in range(1, max_k + 1):
+            u_rates = tuple(Fraction(1) for _ in range(k))
+            val_raw, prob = _exact_correlated_ek_simplicial(k, u_rates)
+            if prob != Fraction(1, 1):
+                raise RuntimeError(f"Simplicial partition-of-unity failed at k={k}: prob={prob}")
+            rationals.append(val_raw / Fraction(k + 2))
+        intervals = [CertifiedInterval.from_fraction(q, dps) for q in rationals if q is not None]
         ratios = [intervals[k + 1] / intervals[k] for k in range(len(intervals) - 1)]
         strict_k = next((k + 1 for k, r in enumerate(ratios) if r.raw.b < 1), None)
         return ExactExpectationResult(
             distribution="uniform",
-            parameters={"support": [0, 1]},
+            parameters={"support": [0, 1], "max_k": max_k},
             expectations=intervals,
             exact_rationals=rationals,
             decay_ratios=ratios,
@@ -739,6 +942,82 @@ def certify_uniform_gilbreath_hoeffding(
         union_delta=delta,
         seed=seed,
         empirical_means=means,
+        certified_intervals=intervals,
+        certified_strict_decay_steps=strict_decay_steps,
+    )
+
+
+def certify_exp_gilbreath_hoeffding(
+    max_depth: int = 8,
+    *,
+    cutoff: float = 16.0,
+    num_samples: int = 8000,
+    delta: float = 1e-4,
+    seed: int = 202607,
+    dps: int = DEFAULT_DPS,
+) -> HoeffdingSequenceResult:
+    """Certify rigorous outward-rounded (1 - delta) confidence intervals for e_k = E[X_k(1)]
+    on the true correlated Exp(1) Gilbreath triangle for k = 0..max_depth.
+
+    Soundness proof for unbounded Exp(1):
+    - Truncate Z_k = min(X_k(1), B) in [0, B], so Hoeffding applies with zero approximation.
+    - Since 0 <= X_k(1) <= max_{1 <= j <= k+1} X_0(j), the truncation bias satisfies:
+        0 <= E[X_k(1)] - E[Z_k] <= E[X_k(1) * 1_{X_k(1) > B}]
+                                 <= (k + 1) * E[X_0 * 1_{X_0 > B}]
+                                  = (k + 1) * (B + 1) * exp(-B).
+    - Adding [0, (k + 1) * (B + 1) * exp(-B)] in outward-rounded `mpmath.iv` to the
+      Hoeffding interval for E[Z_k] yields a rigorous (1 - delta) enclosure for E[X_k(1)].
+    """
+    if max_depth < 1:
+        raise ValueError("max_depth must be >= 1.")
+    if cutoff <= 0.0:
+        raise ValueError("cutoff must be positive.")
+    if num_samples < 10:
+        raise ValueError("num_samples must be >= 10.")
+
+    _set_iv_dps(dps)
+    rng = np.random.default_rng(seed)
+    row = rng.exponential(1.0, size=(num_samples, max_depth + 1))
+
+    trunc_means: list[float] = [float(np.mean(np.minimum(row[:, 0], cutoff)))]
+    for _ in range(max_depth):
+        row = np.abs(np.diff(row, axis=1))
+        trunc_means.append(float(np.mean(np.minimum(row[:, 0], cutoff))))
+
+    delta_each = delta / (max_depth + 1)
+    b_iv = CertifiedInterval.from_bounds(cutoff, cutoff, dps)
+    exp_neg_b = iv_exp(CertifiedInterval.from_int(0, dps) - b_iv)
+    single_tail_moment = (b_iv + 1) * exp_neg_b
+
+    intervals: list[CertifiedInterval] = []
+    for k, m in enumerate(trunc_means):
+        base_ci = certify_hoeffding_interval(
+            m,
+            num_samples,
+            delta=delta_each,
+            lower_bound=0.0,
+            upper_bound=cutoff,
+            dps=dps,
+        )
+        tail_err = CertifiedInterval.from_int(k + 1, dps) * single_tail_moment
+        lo_raw = base_ci.raw.a
+        hi_raw = (base_ci + tail_err).raw.b
+        intervals.append(CertifiedInterval(iv.mpf([lo_raw, hi_raw]), dps))
+
+    strict_decay_steps = [
+        k + 1
+        for k in range(max_depth)
+        if intervals[k + 1].is_strictly_less_than(intervals[k])
+    ]
+
+    return HoeffdingSequenceResult(
+        distribution=f"exponential_1_correlated_trunc_B{cutoff:g}",
+        max_depth=max_depth,
+        num_samples=num_samples,
+        delta_per_depth=delta_each,
+        union_delta=delta,
+        seed=seed,
+        empirical_means=trunc_means,
         certified_intervals=intervals,
         certified_strict_decay_steps=strict_decay_steps,
     )
