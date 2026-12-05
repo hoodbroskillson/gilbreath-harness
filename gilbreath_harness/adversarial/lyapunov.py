@@ -89,7 +89,7 @@ class PotentialSpec:
             return raw
         return Fraction(str(raw))
 
-    def evaluate_exact(self, row: Sequence[int]) -> Fraction:
+    def evaluate_exact(self, row: Sequence[int], boundary: BoundaryMode = "open") -> Fraction:
         """Evaluate Phi(row) using exact rational arithmetic."""
         if not row:
             return Fraction(0)
@@ -113,26 +113,24 @@ class PotentialSpec:
         if self.kind == "total_variation":
             if len(row) < 2:
                 return Fraction(0)
-            return Fraction(sum(abs(row[i + 1] - row[i]) for i in range(len(row) - 1)))
+            pairs = _row_pairs(row, boundary)
+            return Fraction(sum(abs(b - a) for a, b in pairs))
         if self.kind == "dirichlet_energy":
             if len(row) < 2:
                 return Fraction(0)
-            return Fraction(sum((row[i + 1] - row[i]) ** 2 for i in range(len(row) - 1)))
+            pairs = _row_pairs(row, boundary)
+            return Fraction(sum((b - a) ** 2 for a, b in pairs))
         if self.kind == "pairwise_2window":
             if len(row) < 2:
                 return Fraction(0)
-            return sum(
-                (self._pair_weight_frac(row[i], row[i + 1]) for i in range(len(row) - 1)),
-                Fraction(0),
-            )
+            pairs = _row_pairs(row, boundary)
+            return sum((self._pair_weight_frac(a, b) for a, b in pairs), Fraction(0))
         if self.kind == "mean_pairwise_2window":
             if len(row) < 2:
                 return Fraction(0)
-            total = sum(
-                (self._pair_weight_frac(row[i], row[i + 1]) for i in range(len(row) - 1)),
-                Fraction(0),
-            )
-            return total / Fraction(len(row) - 1)
+            pairs = _row_pairs(row, boundary)
+            total = sum((self._pair_weight_frac(a, b) for a, b in pairs), Fraction(0))
+            return total / Fraction(len(pairs))
         raise ValueError(f"Unsupported potential kind: {self.kind}")
 
 
@@ -281,6 +279,7 @@ def _encode_potential_z3(
     row: Sequence[z3.ArithRef],
     spec: PotentialSpec,
     alphabet: Sequence[int],
+    boundary: BoundaryMode = "open",
 ) -> z3.ArithRef:
     if spec.kind == "max_entry":
         return z3.ToReal(_z3_max(row))
@@ -302,32 +301,28 @@ def _encode_potential_z3(
     if spec.kind == "total_variation":
         if len(row) < 2:
             return z3.RealVal(0)
-        return z3.ToReal(z3.Sum([_z3_abs_diff(row[i + 1], row[i]) for i in range(len(row) - 1)]))
+        pairs = _row_pairs(row, boundary)
+        return z3.ToReal(z3.Sum([_z3_abs_diff(b, a) for a, b in pairs]))
     if spec.kind == "dirichlet_energy":
         if len(row) < 2:
             return z3.RealVal(0)
-        return z3.ToReal(
-            z3.Sum([(row[i + 1] - row[i]) * (row[i + 1] - row[i]) for i in range(len(row) - 1)])
-        )
+        pairs = _row_pairs(row, boundary)
+        return z3.ToReal(z3.Sum([(b - a) * (b - a) for a, b in pairs]))
     if spec.kind == "pairwise_2window":
         if len(row) < 2:
             return z3.RealVal(0)
+        pairs = _row_pairs(row, boundary)
         return z3.Sum(
-            [
-                _z3_pair_weight_lookup(row[i], row[i + 1], alphabet, spec.pair_weights)
-                for i in range(len(row) - 1)
-            ]
+            [_z3_pair_weight_lookup(a, b, alphabet, spec.pair_weights) for a, b in pairs]
         )
     if spec.kind == "mean_pairwise_2window":
         if len(row) < 2:
             return z3.RealVal(0)
+        pairs = _row_pairs(row, boundary)
         total = z3.Sum(
-            [
-                _z3_pair_weight_lookup(row[i], row[i + 1], alphabet, spec.pair_weights)
-                for i in range(len(row) - 1)
-            ]
+            [_z3_pair_weight_lookup(a, b, alphabet, spec.pair_weights) for a, b in pairs]
         )
-        return total / z3.RealVal(len(row) - 1)
+        return total / z3.RealVal(len(pairs))
     raise ValueError(f"Unsupported potential kind: {spec.kind}")
 
 
@@ -385,8 +380,8 @@ def certify_potential_z3(
                 solver.add(nxt[j] == _z3_abs_diff(cur[(j + 1) % n], cur[j]))
         cur = nxt
 
-    phi_0 = _encode_potential_z3(r0, spec, alphabet)
-    phi_s = _encode_potential_z3(cur, spec, alphabet)
+    phi_0 = _encode_potential_z3(r0, spec, alphabet, boundary=boundary)
+    phi_s = _encode_potential_z3(cur, spec, alphabet, boundary=boundary)
 
     # Search for a counterexample violating the claimed decay
     if mode == "weak":
@@ -414,8 +409,8 @@ def certify_potential_z3(
         model = solver.model()
         ce_row = tuple(model.eval(v, model_completion=True).as_long() for v in r0)
         tx_row = apply_difference_map(ce_row, steps=steps, boundary=boundary)
-        p0 = spec.evaluate_exact(ce_row)
-        ps = spec.evaluate_exact(tx_row)
+        p0 = spec.evaluate_exact(ce_row, boundary=boundary)
+        ps = spec.evaluate_exact(tx_row, boundary=boundary)
         return LyapunovResult(
             potential_name=spec.name,
             status="falsified",
@@ -653,7 +648,7 @@ class LPPairwiseResult:
     diagnostics: str
 
 
-def _row_pairs(row: Sequence[int], boundary: BoundaryMode) -> list[tuple[int, int]]:
+def _row_pairs(row: Sequence[Any], boundary: BoundaryMode) -> list[tuple[Any, Any]]:
     if boundary == "open":
         return [(row[i], row[i + 1]) for i in range(len(row) - 1)]
     n = len(row)
@@ -789,7 +784,7 @@ def synthesize_pairwise_lyapunov_lp(
         }
         float_w = {k: float(v) for k, v in exact_w.items()}
         z3_ok: bool | None = None
-        if verify_with_z3 and boundary == "open":
+        if verify_with_z3:
             spec = pairwise_2window_potential(
                 exact_w, name="lp_synthesized_pairwise", mean_normalized=mean_normalized
             )
@@ -952,7 +947,7 @@ def audit_non_additive_functional(
 
 def run_non_additive_lyapunov_suite(
     max_half_val: int = 2,
-    row_length: int = 4,
+    row_length: int = 5,
 ) -> dict[str, Any]:
     """Run Z3 + LP + exhaustive audit across pairwise 2-window, spectral, and entropy functionals."""
     tv_weak = certify_potential_z3(

@@ -87,7 +87,7 @@ def run_cramer_threshold_sweep(
                     fixed_prefix=fixed_prefix,
                     status="prefix_exceeds_profile",
                     min_counterexample_length=None,
-                    unsat_certified_up_to=z3_max_length,
+                    unsat_certified_up_to=0,
                     method="profile_check",
                     first_violation_row=None,
                     first_violation_value=None,
@@ -189,7 +189,8 @@ def run_cramer_threshold_sweep(
         points.append(found_point)
 
     found_cs = [p.c for p in points if p.min_counterexample_length is not None]
-    unbroken_cs = [p.c for p in points if p.min_counterexample_length is None]
+    unbroken_cs = [p.c for p in points if p.status == "unsat_up_to_cap"]
+    infeasible_prefix_cs = [p.c for p in points if p.status == "prefix_exceeds_profile"]
     return {
         "offset": offset,
         "fixed_prefix": list(fixed_prefix),
@@ -197,6 +198,7 @@ def run_cramer_threshold_sweep(
         "evo_lengths": list(evo_lengths),
         "critical_threshold_c_min_broken": min(found_cs) if found_cs else None,
         "highest_c_unbroken": max(unbroken_cs) if unbroken_cs else None,
+        "infeasible_prefix_cs": infeasible_prefix_cs,
         "points": [p.to_dict() for p in points],
     }
 

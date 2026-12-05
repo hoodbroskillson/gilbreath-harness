@@ -167,10 +167,11 @@ def test_rust_cargo_test_if_installed():
     )
     assert proc.returncode == 0, f"cargo test failed:\n{proc.stdout}\n{proc.stderr}"
 
-    rust_rep = streaming_verifier.verify_with_rust(limit_x=100_000, barrier_k=64)
-    py_rep = streaming_verifier.verify_streaming_numpy(limit_x=100_000, barrier_k=64)
+    # True minimal barrier depth for x = 100,000 (pi = 9,592) is K = 65.
+    rust_rep = streaming_verifier.verify_with_rust(limit_x=100_000, barrier_k=70)
+    py_rep = streaming_verifier.verify_streaming_numpy(limit_x=100_000, barrier_k=70)
     assert rust_rep.prime_count == py_rep.prime_count == 9_592
-    assert rust_rep.minimal_k_observed == py_rep.minimal_k_observed
+    assert rust_rep.minimal_k_observed == py_rep.minimal_k_observed == 65
     assert rust_rep.prefix_ok and rust_rep.barrier_ok and rust_rep.parity_ok and rust_rep.pi_checks_ok
 
 

@@ -49,19 +49,38 @@ def test_total_variation_and_dirichlet_energy_falsified_by_z3():
     assert tv.status == "falsified" and not tv.certified and tv.counterexample_row is not None
     assert tv.phi_after is not None and tv.phi_before is not None and tv.phi_after > tv.phi_before
 
+    # Circular boundary must evaluate circular pairs (not open pairs):
+    # On (4,0,0,0) -> (4,0,0,4), circular TV is 8 -> 8 (not 4 -> 8).
+    tv_spec = total_variation_potential()
+    assert tv_spec.evaluate_exact((4, 0, 0, 0), boundary="circular") == Fraction(8)
+    assert tv_spec.evaluate_exact((4, 0, 0, 4), boundary="circular") == Fraction(8)
+    tv_circ = certify_potential_z3(
+        tv_spec, max_half_val=2, row_length=4, mode="weak", boundary="circular"
+    )
+    assert tv_circ.status == "falsified" and tv_circ.counterexample_row is not None
+    assert tv_spec.evaluate_exact(tv_circ.transformed_row, boundary="circular") > tv_spec.evaluate_exact(
+        tv_circ.counterexample_row, boundary="circular"
+    )
+
     de = certify_potential_z3(dirichlet_energy_potential(), max_half_val=2, row_length=4, mode="weak")
     assert de.status == "falsified" and not de.certified and de.counterexample_row is not None
     assert de.phi_after is not None and de.phi_before is not None and de.phi_after > de.phi_before
 
 
 def test_pairwise_2window_lp_and_z3_verification():
-    # Open-boundary weak pairwise 2-window potential is FEASIBLE and Z3-certified
-    open_weak = synthesize_pairwise_lyapunov_lp(
+    # Open-boundary weak pairwise 2-window potential is FEASIBLE at L=4 (boundary artifact)
+    # and Z3-certified, but becomes INFEASIBLE in the bulk at L >= 5!
+    open_weak_l4 = synthesize_pairwise_lyapunov_lp(
         max_half_val=2, row_length=4, mode="weak", boundary="open", mean_normalized=False
     )
-    assert open_weak.feasible is True
-    assert open_weak.z3_verified is True
-    assert open_weak.exact_pair_weights is not None and len(open_weak.exact_pair_weights) > 0
+    assert open_weak_l4.feasible is True
+    assert open_weak_l4.z3_verified is True
+    assert open_weak_l4.exact_pair_weights is not None and len(open_weak_l4.exact_pair_weights) > 0
+
+    open_weak_l5 = synthesize_pairwise_lyapunov_lp(
+        max_half_val=2, row_length=5, mode="weak", boundary="open", mean_normalized=False
+    )
+    assert open_weak_l5.feasible is False
 
     # Strict, mean-normalized, and circular pairwise 2-window potentials are INFEASIBLE
     open_strict = synthesize_pairwise_lyapunov_lp(
@@ -80,7 +99,7 @@ def test_pairwise_2window_lp_and_z3_verification():
         mode="weak",
         boundary="circular",
         mean_normalized=False,
-        verify_with_z3=False,
+        verify_with_z3=True,
     )
     assert circ_weak.feasible is False
 
@@ -94,16 +113,22 @@ def test_entropy_and_spectral_functional_audits():
     assert ent.value_after > ent.value_before
     assert apply_difference_map(ent.worst_row, steps=1, boundary="open") == ent.worst_next_row
 
-    spec = audit_non_additive_functional(
+    # DFT high-frequency energy passes weak decay at L=4 (boundary artifact) but fails at L=5!
+    spec_l4 = audit_non_additive_functional(
         "dft_hf", evaluate_spectral_hf_energy, max_half_val=2, row_length=4
     )
-    assert spec.strict_decay_holds is False
+    assert spec_l4.strict_decay_holds is False
+    spec_l5 = audit_non_additive_functional(
+        "dft_hf", evaluate_spectral_hf_energy, max_half_val=2, row_length=5
+    )
+    assert spec_l5.weak_decay_holds is False
+    assert spec_l5.value_after > spec_l5.value_before
 
-    suite = run_non_additive_lyapunov_suite(max_half_val=2, row_length=4)
-    assert suite["lp_pairwise_open_weak"]["feasible"] is True
-    assert suite["lp_pairwise_open_weak"]["z3_verified"] is True
+    suite = run_non_additive_lyapunov_suite(max_half_val=2, row_length=5)
+    assert suite["lp_pairwise_open_weak"]["feasible"] is False
     assert suite["lp_pairwise_circular_weak"]["feasible"] is False
     assert suite["shannon_entropy"]["weak_decay_holds"] is False
+    assert suite["dft_high_freq_energy"]["weak_decay_holds"] is False
 
 
 # ---------------------------------------------------------------------------
@@ -126,6 +151,10 @@ def test_exact_correlated_exp_and_uniform_through_k4():
     # Certified non-monotonicity: e_3 = 227/288 > 7/9 = e_2 by +1/96, then e_4 < e_3
     assert exp_res.expectations[2].is_strictly_less_than(exp_res.expectations[3])
     assert exp_res.expectations[4].is_strictly_less_than(exp_res.expectations[3])
+
+    # Non-unit exponential rate scales exactly by 1/rate
+    exp_scaled = exact_gilbreath_expectations("exponential", rate=Fraction(3, 2), max_k=4)
+    assert exp_scaled.exact_rationals == [q * Fraction(2, 3) for q in expected_exp]
 
     unif_res = exact_gilbreath_expectations("uniform", max_k=4)
     expected_unif = [
@@ -221,9 +250,12 @@ def test_cramer_threshold_sweep_and_prefix_validation():
     )
     pts = {p["c"]: p for p in sweep["points"]}
     assert pts[0.4]["status"] == "prefix_exceeds_profile"
+    assert pts[0.4]["unsat_certified_up_to"] == 0
     assert pts[1.6]["status"] == "found_z3"
     assert pts[1.6]["min_counterexample_length"] is not None
     assert sweep["critical_threshold_c_min_broken"] == 1.6
+    assert sweep["highest_c_unbroken"] is None
+    assert sweep["infeasible_prefix_cs"] == [0.4]
 
 
 def test_deep_prime_scan_and_cli_campaign():
