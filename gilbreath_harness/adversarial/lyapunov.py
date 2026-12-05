@@ -73,9 +73,12 @@ class PotentialSpec:
         "dirichlet_energy",
         "pairwise_2window",
         "mean_pairwise_2window",
+        "three_window",
+        "mean_three_window",
     ]
     weights: dict[int, float | Fraction] = field(default_factory=dict)
     pair_weights: dict[tuple[int, int], float | Fraction] = field(default_factory=dict)
+    triple_weights: dict[tuple[int, int, int], float | Fraction] = field(default_factory=dict)
 
     def _weight_frac(self, x: int) -> Fraction:
         raw = self.weights.get(x, 0)
@@ -85,6 +88,12 @@ class PotentialSpec:
 
     def _pair_weight_frac(self, a: int, b: int) -> Fraction:
         raw = self.pair_weights.get((a, b), 0)
+        if isinstance(raw, Fraction):
+            return raw
+        return Fraction(str(raw))
+
+    def _triple_weight_frac(self, a: int, b: int, c: int) -> Fraction:
+        raw = self.triple_weights.get((a, b, c), 0)
         if isinstance(raw, Fraction):
             return raw
         return Fraction(str(raw))
@@ -131,6 +140,17 @@ class PotentialSpec:
             pairs = _row_pairs(row, boundary)
             total = sum((self._pair_weight_frac(a, b) for a, b in pairs), Fraction(0))
             return total / Fraction(len(pairs))
+        if self.kind == "three_window":
+            if len(row) < 3:
+                return Fraction(0)
+            triples = _row_triples(row, boundary)
+            return sum((self._triple_weight_frac(a, b, c) for a, b, c in triples), Fraction(0))
+        if self.kind == "mean_three_window":
+            if len(row) < 3:
+                return Fraction(0)
+            triples = _row_triples(row, boundary)
+            total = sum((self._triple_weight_frac(a, b, c) for a, b, c in triples), Fraction(0))
+            return total / Fraction(len(triples))
         raise ValueError(f"Unsupported potential kind: {self.kind}")
 
 
@@ -206,6 +226,59 @@ def pairwise_2window_potential(
     )
 
 
+def three_window_potential(
+    triple_weights: Mapping[tuple[int, int, int], float | Fraction],
+    name: str = "three_window",
+    mean_normalized: bool = False,
+) -> PotentialSpec:
+    """3-window potential Phi_W(r) = sum_i W(r_i, r_{i+1}, r_{i+2}) (or mean-normalized)."""
+    kind: Literal["three_window", "mean_three_window"] = (
+        "mean_three_window" if mean_normalized else "three_window"
+    )
+    cleaned: dict[tuple[int, int, int], float | Fraction] = {
+        (int(k[0]), int(k[1]), int(k[2])): (v if isinstance(v, Fraction) else float(v))
+        for k, v in triple_weights.items()
+    }
+    return PotentialSpec(
+        name=name,
+        kind=kind,
+        triple_weights=cleaned,
+    )
+
+
+def is_zero_d_invariant_row(row: Sequence[int]) -> bool:
+    """Return True iff `row` is a Chase-Hunter-Tao {0, d}-invariant obstruction row (d >= 4).
+
+    Specifically, all entries lie in {0, d} for a single integer d >= 4, and d appears
+    at least once. Such rows are closed under |a - b| and cannot decay in max-amplitude.
+    """
+    nonzero = {int(x) for x in row if int(x) > 0}
+    if len(nonzero) != 1:
+        return False
+    d = next(iter(nonzero))
+    return d >= 4
+
+
+def _row_triples(row: Sequence[Any], boundary: BoundaryMode) -> list[tuple[Any, Any, Any]]:
+    n = len(row)
+    if n < 3:
+        return []
+    if boundary == "open":
+        return [(row[i], row[i + 1], row[i + 2]) for i in range(n - 2)]
+    return [(row[i], row[(i + 1) % n], row[(i + 2) % n]) for i in range(n)]
+
+
+def _z3_not_zero_d_invariant(row: Sequence[z3.ArithRef], alphabet: Sequence[int]) -> z3.BoolRef:
+    """Z3 constraint excluding all {0, d}-invariant obstruction rows (d >= 4)."""
+    clauses = []
+    for d in alphabet:
+        if d >= 4:
+            all_in_0_d = z3.And([z3.Or(x == 0, x == d) for x in row])
+            has_d = z3.Or([x == d for x in row])
+            clauses.append(z3.Not(z3.And(all_in_0_d, has_d)))
+    return z3.And(clauses) if clauses else z3.BoolVal(True)
+
+
 # ---------------------------------------------------------------------------
 # Z3 Potential-Functional Certifier
 # ---------------------------------------------------------------------------
@@ -275,6 +348,21 @@ def _z3_pair_weight_lookup(
     return expr
 
 
+def _z3_triple_weight_lookup(
+    v1: z3.ArithRef,
+    v2: z3.ArithRef,
+    v3: z3.ArithRef,
+    triple_weights: Mapping[tuple[int, int, int], float | Fraction],
+) -> z3.ArithRef:
+    expr: z3.ArithRef = z3.RealVal(0)
+    for (a, b, c), raw in reversed(list(triple_weights.items())):
+        w = raw if isinstance(raw, Fraction) else Fraction(str(raw))
+        if w != 0:
+            w_z3 = z3.Q(w.numerator, w.denominator)
+            expr = z3.If(z3.And(v1 == a, v2 == b, v3 == c), w_z3, expr)
+    return expr
+
+
 def _encode_potential_z3(
     row: Sequence[z3.ArithRef],
     spec: PotentialSpec,
@@ -323,6 +411,21 @@ def _encode_potential_z3(
             [_z3_pair_weight_lookup(a, b, alphabet, spec.pair_weights) for a, b in pairs]
         )
         return total / z3.RealVal(len(pairs))
+    if spec.kind == "three_window":
+        if len(row) < 3:
+            return z3.RealVal(0)
+        triples = _row_triples(row, boundary)
+        return z3.Sum(
+            [_z3_triple_weight_lookup(a, b, c, spec.triple_weights) for a, b, c in triples]
+        )
+    if spec.kind == "mean_three_window":
+        if len(row) < 3:
+            return z3.RealVal(0)
+        triples = _row_triples(row, boundary)
+        total = z3.Sum(
+            [_z3_triple_weight_lookup(a, b, c, spec.triple_weights) for a, b, c in triples]
+        )
+        return total / z3.RealVal(len(triples))
     raise ValueError(f"Unsupported potential kind: {spec.kind}")
 
 
@@ -334,6 +437,7 @@ def certify_potential_z3(
     mode: DecayMode = "weak",
     boundary: BoundaryMode = "open",
     require_above_two: bool = True,
+    exclude_zero_d_blocks: bool = False,
     timeout_ms: int = 10_000,
 ) -> LyapunovResult:
     """Certify or falsify decay of `spec` on {0, 2, ..., 2*max_half_val}^row_length.
@@ -365,6 +469,9 @@ def certify_potential_z3(
         if max_half_val < 2:
             raise ValueError("require_above_two=True requires max_half_val >= 2 (alphabet contains >= 4).")
         solver.add(z3.Or([x > 2 for x in r0]))
+
+    if exclude_zero_d_blocks:
+        solver.add(_z3_not_zero_d_invariant(r0, alphabet))
 
     # Unroll `steps` applications of T
     cur = r0
@@ -465,6 +572,7 @@ class LPAdditiveResult:
     obstruction_row: tuple[int, ...] | None
     obstruction_next_row: tuple[int, ...] | None
     diagnostics: str
+    exclude_zero_d_blocks: bool = False
 
 
 def synthesize_additive_lyapunov_lp(
@@ -646,6 +754,7 @@ class LPPairwiseResult:
     obstruction_row: tuple[int, ...] | None
     obstruction_next_row: tuple[int, ...] | None
     diagnostics: str
+    exclude_zero_d_blocks: bool = False
 
 
 def _row_pairs(row: Sequence[Any], boundary: BoundaryMode) -> list[tuple[Any, Any]]:
@@ -664,6 +773,7 @@ def synthesize_pairwise_lyapunov_lp(
     mean_normalized: bool = False,
     symmetric: bool = False,
     zero_two_anchor: bool = True,
+    exclude_zero_d_blocks: bool = False,
     strict_margin: float = 1e-3,
     verify_with_z3: bool = True,
 ) -> LPPairwiseResult:
@@ -703,6 +813,8 @@ def synthesize_pairwise_lyapunov_lp(
     rows_b: list[float] = []
 
     for r in itertools.product(alphabet, repeat=row_length):
+        if exclude_zero_d_blocks and is_zero_d_invariant_row(r):
+            continue
         tr = apply_difference_map(r, steps=steps, boundary=boundary)
         coeff = [0.0] * num_vars
         for pair in _row_pairs(tr, boundary):
@@ -795,6 +907,7 @@ def synthesize_pairwise_lyapunov_lp(
                 steps=steps,
                 mode=mode,
                 boundary=boundary,
+                exclude_zero_d_blocks=exclude_zero_d_blocks,
             )
             z3_ok = z3_res.certified
         return LPPairwiseResult(
@@ -816,6 +929,7 @@ def synthesize_pairwise_lyapunov_lp(
                 f"FEASIBLE pairwise 2-window potential found ({len(exact_w)} nonzero weights; "
                 f"z3_verified={z3_ok})."
             ),
+            exclude_zero_d_blocks=exclude_zero_d_blocks,
         )
 
     top_val = 2 * max_half_val
@@ -841,6 +955,7 @@ def synthesize_pairwise_lyapunov_lp(
             f"exists on {{0, ..., {top_val}}}^{row_length} ({boundary}, mode={mode}, "
             f"mean_normalized={mean_normalized})."
         ),
+        exclude_zero_d_blocks=exclude_zero_d_blocks,
     )
 
 
@@ -1044,4 +1159,318 @@ def run_non_additive_lyapunov_suite(
             "value_before": round(spectral_audit.value_before, 6),
             "value_after": round(spectral_audit.value_after, 6),
         },
+    }
+
+
+# ---------------------------------------------------------------------------
+# Multi-Step Amortized & 3-Window LP Lyapunov Search Modulo {0, d}-Blocks
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class LPTripleResult:
+    """Result of LP search for a 3-window potential Phi_W(r) = sum_i W(r_i, r_{i+1}, r_{i+2})."""
+
+    feasible: bool
+    z3_verified: bool | None
+    mode: DecayMode
+    boundary: BoundaryMode
+    mean_normalized: bool
+    symmetric: bool
+    zero_two_anchor: bool
+    exclude_zero_d_blocks: bool
+    max_half_val: int
+    row_length: int
+    steps: int
+    triple_weights: dict[tuple[int, int, int], float] | None
+    exact_triple_weights: dict[tuple[int, int, int], Fraction] | None
+    obstruction_row: tuple[int, ...] | None
+    obstruction_next_row: tuple[int, ...] | None
+    diagnostics: str
+
+
+def synthesize_3window_lyapunov_lp(
+    max_half_val: int = 2,
+    row_length: int = 5,
+    steps: int = 1,
+    mode: DecayMode = "weak",
+    boundary: BoundaryMode = "open",
+    mean_normalized: bool = False,
+    symmetric: bool = False,
+    zero_two_anchor: bool = True,
+    exclude_zero_d_blocks: bool = False,
+    strict_margin: float = 1e-3,
+    verify_with_z3: bool = True,
+) -> LPTripleResult:
+    """Search via Linear Programming for a non-trivial 3-window potential
+    Phi_W(r) = sum_i W(r_i, r_{i+1}, r_{i+2}) (or mean-normalized) on {0, 2, ..., 2M}^L,
+    optionally conditioned on excluding Chase-Hunter-Tao {0, d}-invariant rows (d >= 4)
+    and supporting multi-step amortized decay (steps >= 1).
+    """
+    if max_half_val < 2:
+        raise ValueError("max_half_val must be >= 2 (alphabet must contain >= 4).")
+    if boundary == "open" and row_length < steps + 3:
+        raise ValueError("For open-boundary 3-window potential, row_length must be >= steps + 3.")
+    if boundary == "circular" and row_length < 3:
+        raise ValueError("For circular boundary, row_length must be >= 3.")
+
+    alphabet = [2 * k for k in range(max_half_val + 1)]
+    num_states = len(alphabet)
+    if num_states**row_length > 200_000:
+        raise ValueError(
+            f"State space ({num_states}^{row_length}) too large for explicit LP enumeration."
+        )
+
+    triples = [(a, b, c) for a in alphabet for b in alphabet for c in alphabet]
+    triple_idx = {t: i for i, t in enumerate(triples)}
+    num_vars = len(triples)
+
+    in_triple_count = row_length - 2 if boundary == "open" else row_length
+    out_row_len = row_length - steps if boundary == "open" else row_length
+    out_triple_count = out_row_len - 2 if boundary == "open" else out_row_len
+    in_scale = 1.0 / in_triple_count if mean_normalized else 1.0
+    out_scale = 1.0 / out_triple_count if mean_normalized else 1.0
+
+    rows_a: list[list[float]] = []
+    rows_b: list[float] = []
+
+    for r in itertools.product(alphabet, repeat=row_length):
+        if exclude_zero_d_blocks and is_zero_d_invariant_row(r):
+            continue
+        tr = apply_difference_map(r, steps=steps, boundary=boundary)
+        coeff = [0.0] * num_vars
+        for tri in _row_triples(tr, boundary):
+            coeff[triple_idx[tri]] += out_scale
+        for tri in _row_triples(r, boundary):
+            coeff[triple_idx[tri]] -= in_scale
+
+        if all(abs(c) < 1e-15 for c in coeff):
+            if mode == "strict" and max(r) > 2:
+                return LPTripleResult(
+                    feasible=False,
+                    z3_verified=None,
+                    mode=mode,
+                    boundary=boundary,
+                    mean_normalized=mean_normalized,
+                    symmetric=symmetric,
+                    zero_two_anchor=zero_two_anchor,
+                    exclude_zero_d_blocks=exclude_zero_d_blocks,
+                    max_half_val=max_half_val,
+                    row_length=row_length,
+                    steps=steps,
+                    triple_weights=None,
+                    exact_triple_weights=None,
+                    obstruction_row=r,
+                    obstruction_next_row=tr,
+                    diagnostics=(
+                        f"INFEASIBLE (identical 3-window histogram): r={list(r)} -> "
+                        f"T^{steps}(r)={list(tr)}."
+                    ),
+                )
+            continue
+
+        rows_a.append(coeff)
+        rhs = -strict_margin if (mode == "strict" and max(r) > 2) else 0.0
+        rows_b.append(rhs)
+
+    a_eq: list[list[float]] = []
+    b_eq: list[float] = []
+
+    # Non-triviality normalization: sum_{max(a,b,c) > 2} W(a, b, c) == 1
+    norm_eq = [1.0 if max(a, b, c) > 2 else 0.0 for (a, b, c) in triples]
+    a_eq.append(norm_eq)
+    b_eq.append(1.0)
+
+    if zero_two_anchor:
+        for (a, b, c), idx in triple_idx.items():
+            if max(a, b, c) <= 2:
+                eq = [0.0] * num_vars
+                eq[idx] = 1.0
+                a_eq.append(eq)
+                b_eq.append(0.0)
+
+    if symmetric:
+        for a, b, c in triples:
+            if a < c:
+                eq = [0.0] * num_vars
+                eq[triple_idx[(a, b, c)]] = 1.0
+                eq[triple_idx[(c, b, a)]] = -1.0
+                a_eq.append(eq)
+                b_eq.append(0.0)
+
+    res = linprog(
+        c=[1.0] * num_vars,
+        A_ub=np.array(rows_a, dtype=float) if rows_a else None,
+        b_ub=np.array(rows_b, dtype=float) if rows_b else None,
+        A_eq=np.array(a_eq, dtype=float),
+        b_eq=np.array(b_eq, dtype=float),
+        bounds=[(0.0, None) for _ in range(num_vars)],
+        method="highs",
+    )
+
+    if res.success and res.x is not None:
+        exact_w = {
+            triples[i]: Fraction(float(res.x[i])).limit_denominator(10_000)
+            for i in range(num_vars)
+            if abs(float(res.x[i])) > 1e-12
+        }
+        float_w = {k: float(v) for k, v in exact_w.items()}
+        z3_ok: bool | None = None
+        if verify_with_z3:
+            spec = three_window_potential(
+                exact_w, name="lp_synthesized_3window", mean_normalized=mean_normalized
+            )
+            z3_res = certify_potential_z3(
+                spec,
+                max_half_val=max_half_val,
+                row_length=row_length,
+                steps=steps,
+                mode=mode,
+                boundary=boundary,
+                exclude_zero_d_blocks=exclude_zero_d_blocks,
+            )
+            z3_ok = z3_res.certified
+        return LPTripleResult(
+            feasible=True,
+            z3_verified=z3_ok,
+            mode=mode,
+            boundary=boundary,
+            mean_normalized=mean_normalized,
+            symmetric=symmetric,
+            zero_two_anchor=zero_two_anchor,
+            exclude_zero_d_blocks=exclude_zero_d_blocks,
+            max_half_val=max_half_val,
+            row_length=row_length,
+            steps=steps,
+            triple_weights=float_w,
+            exact_triple_weights=exact_w,
+            obstruction_row=None,
+            obstruction_next_row=None,
+            diagnostics=(
+                f"FEASIBLE 3-window potential found ({len(exact_w)} nonzero weights; "
+                f"steps={steps}, exclude_zero_d={exclude_zero_d_blocks}, z3_verified={z3_ok})."
+            ),
+        )
+
+    top_val = 2 * max_half_val
+    ob_row = tuple(top_val if i % 2 == 1 else 0 for i in range(row_length))
+    ob_next = apply_difference_map(ob_row, steps=steps, boundary=boundary)
+    return LPTripleResult(
+        feasible=False,
+        z3_verified=None,
+        mode=mode,
+        boundary=boundary,
+        mean_normalized=mean_normalized,
+        symmetric=symmetric,
+        zero_two_anchor=zero_two_anchor,
+        exclude_zero_d_blocks=exclude_zero_d_blocks,
+        max_half_val=max_half_val,
+        row_length=row_length,
+        steps=steps,
+        triple_weights=None,
+        exact_triple_weights=None,
+        obstruction_row=ob_row,
+        obstruction_next_row=ob_next,
+        diagnostics=(
+            f"INFEASIBLE ({res.message}): no non-trivial 3-window Lyapunov functional "
+            f"exists on {{0, ..., {top_val}}}^{row_length} ({boundary}, steps={steps}, "
+            f"mode={mode}, exclude_zero_d={exclude_zero_d_blocks})."
+        ),
+    )
+
+
+def run_multistep_and_3window_suite(
+    max_half_val: int = 2,
+    row_length: int = 5,
+) -> dict[str, Any]:
+    """Run multi-step amortized (steps=1,2,3) and 3-window LP Lyapunov searches,
+    both unrestricted and conditioned modulo Chase-Hunter-Tao {0, d}-invariant rows.
+    """
+    pw_s2_open = synthesize_pairwise_lyapunov_lp(
+        max_half_val=max_half_val,
+        row_length=row_length,
+        steps=2,
+        mode="weak",
+        boundary="open",
+        exclude_zero_d_blocks=False,
+    )
+    pw_s2_open_mod = synthesize_pairwise_lyapunov_lp(
+        max_half_val=max_half_val,
+        row_length=row_length,
+        steps=2,
+        mode="weak",
+        boundary="open",
+        exclude_zero_d_blocks=True,
+    )
+    pw_s2_circ_mod = synthesize_pairwise_lyapunov_lp(
+        max_half_val=max_half_val,
+        row_length=row_length,
+        steps=2,
+        mode="weak",
+        boundary="circular",
+        exclude_zero_d_blocks=True,
+    )
+    pw_s3_open_mod = synthesize_pairwise_lyapunov_lp(
+        max_half_val=max_half_val,
+        row_length=max(row_length, 6),
+        steps=3,
+        mode="weak",
+        boundary="open",
+        exclude_zero_d_blocks=True,
+    )
+    tri_s1_open = synthesize_3window_lyapunov_lp(
+        max_half_val=max_half_val,
+        row_length=row_length,
+        steps=1,
+        mode="weak",
+        boundary="open",
+        exclude_zero_d_blocks=False,
+    )
+    tri_s1_open_mod = synthesize_3window_lyapunov_lp(
+        max_half_val=max_half_val,
+        row_length=row_length,
+        steps=1,
+        mode="weak",
+        boundary="open",
+        exclude_zero_d_blocks=True,
+    )
+    tri_s1_circ_mod = synthesize_3window_lyapunov_lp(
+        max_half_val=max_half_val,
+        row_length=row_length,
+        steps=1,
+        mode="weak",
+        boundary="circular",
+        exclude_zero_d_blocks=True,
+    )
+    tri_s2_open_mod = synthesize_3window_lyapunov_lp(
+        max_half_val=max_half_val,
+        row_length=max(row_length, 5),
+        steps=2,
+        mode="weak",
+        boundary="open",
+        exclude_zero_d_blocks=True,
+    )
+
+    def _pack(r: LPPairwiseResult | LPTripleResult) -> dict[str, Any]:
+        return {
+            "feasible": r.feasible,
+            "z3_verified": r.z3_verified,
+            "steps": r.steps,
+            "row_length": r.row_length,
+            "boundary": r.boundary,
+            "exclude_zero_d_blocks": getattr(r, "exclude_zero_d_blocks", False),
+            "diagnostics": r.diagnostics,
+        }
+
+    return {
+        "max_half_val": max_half_val,
+        "row_length": row_length,
+        "pairwise_step2_open_unrestricted": _pack(pw_s2_open),
+        "pairwise_step2_open_mod_0d": _pack(pw_s2_open_mod),
+        "pairwise_step2_circular_mod_0d": _pack(pw_s2_circ_mod),
+        "pairwise_step3_open_mod_0d": _pack(pw_s3_open_mod),
+        "three_window_step1_open_unrestricted": _pack(tri_s1_open),
+        "three_window_step1_open_mod_0d": _pack(tri_s1_open_mod),
+        "three_window_step1_circular_mod_0d": _pack(tri_s1_circ_mod),
+        "three_window_step2_open_mod_0d": _pack(tri_s2_open_mod),
     }

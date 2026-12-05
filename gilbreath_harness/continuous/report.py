@@ -16,6 +16,7 @@ from gilbreath_harness.continuous.interval_model import (
     certify_exp_gilbreath_hoeffding,
     certify_exp_tail_bounds,
     certify_geom_tail_bounds,
+    certify_gilbreath_bernstein_sequence,
     certify_uniform_gilbreath_hoeffding,
     exact_gilbreath_expectations,
     uniform_mean_field_exact,
@@ -28,16 +29,19 @@ def build_certified_report(
     *,
     dps: int = DEFAULT_DPS,
     seed: int = 202607,
+    exact_max_k: int = 4,
     cramer_n_terms: int = 2000,
     cramer_trials: int = 25,
     hoeffding_samples: int = 4000,
     hoeffding_max_depth: int = 8,
+    bernstein_samples: int = 30_000,
+    bernstein_max_depth: int = 25,
     bin_count: int = 64,
     exp_cutoff: float = 12.0,
 ) -> dict[str, Any]:
     """Run all certified interval models and Cramér ensemble analyses into one dict."""
-    exp_exact = exact_gilbreath_expectations("exponential", rate=1, max_k=4, dps=dps)
-    unif_exact = exact_gilbreath_expectations("uniform", max_k=4, dps=dps)
+    exp_exact = exact_gilbreath_expectations("exponential", rate=1, max_k=exact_max_k, dps=dps)
+    unif_exact = exact_gilbreath_expectations("uniform", max_k=exact_max_k, dps=dps)
     geom_p10 = exact_gilbreath_expectations("geometric_scaled", p=Fraction(1, 10), dps=dps)
     geom_p100 = exact_gilbreath_expectations("geometric_scaled", p=Fraction(1, 100), dps=dps)
 
@@ -61,6 +65,23 @@ def build_certified_report(
         max_depth=hoeffding_max_depth,
         cutoff=16.0,
         num_samples=hoeffding_samples,
+        delta=1e-4,
+        seed=seed,
+        dps=dps,
+    )
+    unif_bernstein_seq = certify_gilbreath_bernstein_sequence(
+        "uniform",
+        max_depth=bernstein_max_depth,
+        num_samples=bernstein_samples,
+        delta=1e-4,
+        seed=seed,
+        dps=dps,
+    )
+    exp_bernstein_seq = certify_gilbreath_bernstein_sequence(
+        "exponential",
+        max_depth=bernstein_max_depth,
+        num_samples=bernstein_samples,
+        cutoff=16.0,
         delta=1e-4,
         seed=seed,
         dps=dps,
@@ -104,6 +125,8 @@ def build_certified_report(
         },
         "correlated_uniform_hoeffding_sequence": hoeffding_seq.to_dict(),
         "correlated_exp_hoeffding_sequence": exp_hoeffding_seq.to_dict(),
+        "correlated_uniform_bernstein_sequence": unif_bernstein_seq.to_dict(),
+        "correlated_exp_bernstein_sequence": exp_bernstein_seq.to_dict(),
         "cramer_random_model": cramer_ens.to_dict(include_trials=False),
     }
 

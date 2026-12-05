@@ -311,13 +311,61 @@ def _edge_intersection_ray(
     return tuple((-sn) * x + sp * y for x, y in zip(rp, rn))
 
 
+def _triangulate_prism_half(
+    same_rays: Sequence[tuple[Fraction, ...]],
+    opp_rays: Sequence[tuple[Fraction, ...]],
+    same_vals: Sequence[Fraction],
+    opp_vals: Sequence[Fraction],
+    z_rays: Sequence[tuple[Fraction, ...]],
+    *,
+    same_is_pos: bool,
+) -> list[tuple[tuple[Fraction, ...], ...]]:
+    """Exact staircase triangulation of the positive (or negative) half of a (p, q)-split.
+
+    The half-cone is combinatorially Delta_{p-1} x Delta_q, with grid vertices:
+      G[i][0]     = same_rays[i]                               (0 <= i < p)
+      G[i][j + 1] = edge_intersection(same_rays[i], opp_rays[j]) (0 <= j < q)
+    Every monotone lattice path from (0, 0) to (p - 1, q) visits p + q vertices,
+    producing C(p + q - 1, p - 1) disjoint simplicial cones whose union is exact.
+    """
+    p = len(same_rays)
+    q = len(opp_rays)
+    grid: list[list[tuple[Fraction, ...]]] = []
+    for i in range(p):
+        row_v: list[tuple[Fraction, ...]] = [same_rays[i]]
+        for j in range(q):
+            if same_is_pos:
+                u = _edge_intersection_ray(same_rays[i], same_vals[i], opp_rays[j], opp_vals[j])
+            else:
+                u = _edge_intersection_ray(opp_rays[j], opp_vals[j], same_rays[i], same_vals[i])
+            row_v.append(u)
+        grid.append(row_v)
+
+    cones: list[tuple[tuple[Fraction, ...], ...]] = []
+    # Choose which (p - 1) of the (p - 1) + q steps go downward (i -> i + 1).
+    total_steps = (p - 1) + q
+    for down_steps in itertools.combinations(range(total_steps), p - 1):
+        down_set = set(down_steps)
+        ci, cj = 0, 0
+        verts: list[tuple[Fraction, ...]] = list(z_rays) + [grid[0][0]]
+        for step in range(total_steps):
+            if step in down_set:
+                ci += 1
+            else:
+                cj += 1
+            verts.append(grid[ci][cj])
+        cones.append(tuple(verts))
+    return cones
+
+
 def _split_simplicial_cone(
     rays: tuple[tuple[Fraction, ...], ...],
     hyperplane: tuple[Fraction, ...],
 ) -> tuple[list[tuple[tuple[Fraction, ...], ...]], list[tuple[tuple[Fraction, ...], ...]]]:
     """Partition a k-dimensional simplicial cone by `hyperplane . S >= 0` vs `<= 0`.
 
-    Supports all splits for k <= 4 (including the 2-vs-2 triangular prism into 3 simplices).
+    Supports arbitrary (|pos|, |neg|) splits via the exact staircase triangulation
+    of Delta_{p-1} x Delta_q (covers k <= 5 and beyond).
     """
     vals = [_dot_frac(hyperplane, r) for r in rays]
     pos = [i for i, v in enumerate(vals) if v > 0]
@@ -330,51 +378,114 @@ def _split_simplicial_cone(
         return [], [rays]
 
     z_rays = [rays[i] for i in zer]
+    pos_rays = [rays[i] for i in pos]
+    neg_rays = [rays[i] for i in neg]
+    pos_vals = [vals[i] for i in pos]
+    neg_vals = [vals[i] for i in neg]
 
-    if len(pos) == 1:
-        p = pos[0]
-        rp, sp = rays[p], vals[p]
-        us = [_edge_intersection_ray(rp, sp, rays[n], vals[n]) for n in neg]
-        pos_cones = [tuple([rp] + z_rays + us)]
-        neg_cones = [
-            tuple(z_rays + us[: idx + 1] + [rays[n] for n in neg[idx:]])
-            for idx in range(len(neg))
-        ]
-        return pos_cones, neg_cones
+    pos_cones = _triangulate_prism_half(
+        pos_rays, neg_rays, pos_vals, neg_vals, z_rays, same_is_pos=True
+    )
+    neg_cones = _triangulate_prism_half(
+        neg_rays, pos_rays, neg_vals, pos_vals, z_rays, same_is_pos=False
+    )
+    return pos_cones, neg_cones
 
-    if len(neg) == 1:
-        n = neg[0]
-        rn, sn = rays[n], vals[n]
-        us = [_edge_intersection_ray(rays[p], vals[p], rn, sn) for p in pos]
-        neg_cones = [tuple([rn] + z_rays + us)]
-        pos_cones = [
-            tuple(z_rays + us[: idx + 1] + [rays[p] for p in pos[idx:]])
-            for idx in range(len(pos))
-        ]
-        return pos_cones, neg_cones
 
-    if len(pos) == 2 and len(neg) == 2:
-        p1, p2 = pos
-        n1, n2 = neg
-        rp1, rp2 = rays[p1], rays[p2]
-        rn1, rn2 = rays[n1], rays[n2]
-        u11 = _edge_intersection_ray(rp1, vals[p1], rn1, vals[n1])
-        u12 = _edge_intersection_ray(rp1, vals[p1], rn2, vals[n2])
-        u21 = _edge_intersection_ray(rp2, vals[p2], rn1, vals[n1])
-        u22 = _edge_intersection_ray(rp2, vals[p2], rn2, vals[n2])
-        pos_cones = [
-            tuple(z_rays + [rp1, u11, u12, rp2]),
-            tuple(z_rays + [u11, u12, rp2, u22]),
-            tuple(z_rays + [u11, rp2, u21, u22]),
-        ]
-        neg_cones = [
-            tuple(z_rays + [rn1, u11, u21, rn2]),
-            tuple(z_rays + [u11, u21, rn2, u22]),
-            tuple(z_rays + [u11, rn2, u12, u22]),
-        ]
-        return pos_cones, neg_cones
+def _det_int_cols(cols: Sequence[tuple[int, ...]]) -> int:
+    """Exact |det(cols)| for integer matrices via fraction-free Bareiss elimination."""
+    k = len(cols)
+    mat = [[cols[c][r] for c in range(k)] for r in range(k)]
+    prev_piv = 1
+    for i in range(k):
+        piv = next((r for r in range(i, k) if mat[r][i] != 0), None)
+        if piv is None:
+            return 0
+        if piv != i:
+            mat[i], mat[piv] = mat[piv], mat[i]
+        piv_val = mat[i][i]
+        for r in range(i + 1, k):
+            for c in range(i + 1, k):
+                mat[r][c] = (mat[r][c] * piv_val - mat[r][i] * mat[i][c]) // prev_piv
+            mat[r][i] = 0
+        prev_piv = piv_val
+    return abs(mat[k - 1][k - 1])
 
-    raise ValueError(f"Unsupported simplicial cone split: |pos|={len(pos)}, |neg|={len(neg)}")
+
+def _dot_int(a: tuple[int, ...], b: tuple[int, ...]) -> int:
+    return sum(x * y for x, y in zip(a, b))
+
+
+def _edge_intersection_ray_int(
+    rp: tuple[int, ...],
+    sp: int,
+    rn: tuple[int, ...],
+    sn: int,
+) -> tuple[int, ...]:
+    """Primitive integer ray (-sn)*rp + sp*rn lying on the hyperplane (sp > 0, sn < 0)."""
+    v = tuple((-sn) * x + sp * y for x, y in zip(rp, rn))
+    g = math.gcd(*v)
+    return tuple(x // g for x in v) if g > 1 else v
+
+
+def _triangulate_prism_half_int(
+    same_rays: Sequence[tuple[int, ...]],
+    opp_rays: Sequence[tuple[int, ...]],
+    same_vals: Sequence[int],
+    opp_vals: Sequence[int],
+    z_rays: Sequence[tuple[int, ...]],
+    *,
+    same_is_pos: bool,
+) -> list[tuple[tuple[int, ...], ...]]:
+    p = len(same_rays)
+    q = len(opp_rays)
+    grid: list[list[tuple[int, ...]]] = []
+    for i in range(p):
+        row_v: list[tuple[int, ...]] = [same_rays[i]]
+        for j in range(q):
+            if same_is_pos:
+                u = _edge_intersection_ray_int(same_rays[i], same_vals[i], opp_rays[j], opp_vals[j])
+            else:
+                u = _edge_intersection_ray_int(opp_rays[j], opp_vals[j], same_rays[i], same_vals[i])
+            row_v.append(u)
+        grid.append(row_v)
+
+    cones: list[tuple[tuple[int, ...], ...]] = []
+    total_steps = (p - 1) + q
+    for down_steps in itertools.combinations(range(total_steps), p - 1):
+        down_set = set(down_steps)
+        ci, cj = 0, 0
+        verts: list[tuple[int, ...]] = list(z_rays) + [grid[0][0]]
+        for step in range(total_steps):
+            if step in down_set:
+                ci += 1
+            else:
+                cj += 1
+            verts.append(grid[ci][cj])
+        cones.append(tuple(verts))
+    return cones
+
+
+def _split_simplicial_cone_int(
+    rays: tuple[tuple[int, ...], ...],
+    hyperplane: tuple[int, ...],
+) -> tuple[list[tuple[tuple[int, ...], ...]], list[tuple[tuple[int, ...], ...]]]:
+    vals = [_dot_int(hyperplane, r) for r in rays]
+    pos = [i for i, v in enumerate(vals) if v > 0]
+    neg = [i for i, v in enumerate(vals) if v < 0]
+    if not neg:
+        return [rays], []
+    if not pos:
+        return [], [rays]
+    z_rays = [rays[i] for i, v in enumerate(vals) if v == 0]
+    pos_rays = [rays[i] for i in pos]
+    neg_rays = [rays[i] for i in neg]
+    pos_vals = [vals[i] for i in pos]
+    neg_vals = [vals[i] for i in neg]
+    return (
+        _triangulate_prism_half_int(pos_rays, neg_rays, pos_vals, neg_vals, z_rays, same_is_pos=True),
+        _triangulate_prism_half_int(neg_rays, pos_rays, neg_vals, pos_vals, z_rays, same_is_pos=False),
+    )
 
 
 def _exact_correlated_ek_simplicial(k: int, rates: tuple[Fraction, ...]) -> tuple[Fraction, Fraction]:
@@ -384,56 +495,54 @@ def _exact_correlated_ek_simplicial(k: int, rates: tuple[Fraction, ...]) -> tupl
     independent Exp(k + 1 - m). For i.i.d. Uniform(0, 1), by Dirichlet/Exponential
     scale invariance, E_Unif[X_k(1)] = E_{i.i.d. Exp(1) spacings}[X_k(1)] / (k + 2).
 
-    Returns (exact_expectation, total_probability_mass). Exactness of the triangulation
-    is self-certified by `total_probability_mass == Fraction(1, 1)`.
+    Uses primitive integer-ray staircase triangulation, fraction-free Bareiss determinants,
+    and exact left-right reversal symmetry (perm[0] < perm[-1]) to halve permutations.
+    Exactness of the triangulation is self-certified by `total_probability_mass == Fraction(1, 1)`.
     """
-    if k < 1 or k > 4:
-        raise ValueError("Simplicial cone exact integrator supports 1 <= k <= 4.")
+    if k < 1 or k > 5:
+        raise ValueError("Simplicial cone exact integrator supports 1 <= k <= 5.")
     if len(rates) != k:
         raise ValueError("rates must have length k.")
 
-    prod_lam = Fraction(1)
-    for lam in rates:
-        prod_lam *= lam
+    # Convert rates to integer multiples over common denominator for fast inner loops.
+    rate_lcm = math.lcm(*(r.denominator for r in rates))
+    int_rates = tuple(int(r * rate_lcm) for r in rates)
+    prod_lam_int = 1
+    for lam in int_rates:
+        prod_lam_int *= lam
 
-    e_basis = tuple(
-        tuple(Fraction(1 if i == j else 0) for j in range(k))
-        for i in range(k)
-    )
+    e_basis = tuple(tuple(1 if i == j else 0 for j in range(k)) for i in range(k))
     total_exp = Fraction(0)
     total_prob = Fraction(0)
     n_perms = 0
 
     for perm in itertools.permutations(range(k + 1)):
+        if perm[0] > perm[-1]:
+            continue
         n_perms += 1
-        row0 = [
-            tuple(Fraction(1 if r < perm[j] else 0) for r in range(k))
-            for j in range(k + 1)
-        ]
-        row1: list[tuple[Fraction, ...]] = []
+        row0 = [tuple(1 if r < perm[j] else 0 for r in range(k)) for j in range(k + 1)]
+        row1: list[tuple[int, ...]] = []
         for j in range(k):
             if perm[j + 1] > perm[j]:
                 row1.append(tuple(a - b for a, b in zip(row0[j + 1], row0[j])))
             else:
                 row1.append(tuple(b - a for a, b in zip(row0[j + 1], row0[j])))
 
-        states: list[tuple[tuple[tuple[Fraction, ...], ...], list[tuple[Fraction, ...]]]] = [
-            (e_basis, row1)
-        ]
+        states: list[tuple[tuple[tuple[int, ...], ...], list[tuple[int, ...]]]] = [(e_basis, row1)]
         for _depth in range(2, k + 1):
-            next_states: list[tuple[tuple[tuple[Fraction, ...], ...], list[tuple[Fraction, ...]]]] = []
+            next_states: list[tuple[tuple[tuple[int, ...], ...], list[tuple[int, ...]]]] = []
             for cone, cur_row in states:
-                partial: list[tuple[tuple[tuple[Fraction, ...], ...], list[tuple[Fraction, ...]]]] = [
+                partial: list[tuple[tuple[tuple[int, ...], ...], list[tuple[int, ...]]]] = [
                     (cone, [])
                 ]
                 for j in range(len(cur_row) - 1):
                     diff_vec = tuple(a - b for a, b in zip(cur_row[j + 1], cur_row[j]))
                     neg_diff = tuple(-x for x in diff_vec)
                     new_partial: list[
-                        tuple[tuple[tuple[Fraction, ...], ...], list[tuple[Fraction, ...]]]
+                        tuple[tuple[tuple[int, ...], ...], list[tuple[int, ...]]]
                     ] = []
                     for c, acc in partial:
-                        pos_c, neg_c = _split_simplicial_cone(c, diff_vec)
+                        pos_c, neg_c = _split_simplicial_cone_int(c, diff_vec)
                         for sub in pos_c:
                             new_partial.append((sub, acc + [diff_vec]))
                         for sub in neg_c:
@@ -444,15 +553,23 @@ def _exact_correlated_ek_simplicial(k: int, rates: tuple[Fraction, ...]) -> tupl
 
         for cone, final_row in states:
             v = final_row[0]
-            det = _det_fraction_cols(cone)
-            alphas = [_dot_frac(rates, r) for r in cone]
-            denom = Fraction(1)
+            det = _det_int_cols(cone)
+            if det == 0:
+                continue
+            alphas = [_dot_int(int_rates, r) for r in cone]
+            denom = 1
             for a in alphas:
                 denom *= a
-            prob = prod_lam * det / denom
-            mean_val = sum((_dot_frac(v, r) / a for r, a in zip(cone, alphas)), Fraction(0))
-            total_prob += prob
-            total_exp += prob * mean_val
+            prob_num = prod_lam_int * det
+            total_prob += Fraction(prob_num, denom)
+            # mean_val = rate_lcm * sum_i (v . r_i / alpha_i)
+            # Accumulate over common denominator `denom`:
+            mean_num = 0
+            for r, a in zip(cone, alphas):
+                vr = _dot_int(v, r)
+                if vr:
+                    mean_num += vr * (denom // a)
+            total_exp += Fraction(prob_num * rate_lcm * mean_num, denom * denom)
 
     return total_exp / Fraction(n_perms), total_prob / Fraction(n_perms)
 
@@ -481,8 +598,8 @@ def exact_gilbreath_expectations(
     dist = distribution.lower()
 
     if dist == "exponential":
-        if max_k < 1 or max_k > 4:
-            raise ValueError("max_k for exponential must be in 1..4.")
+        if max_k < 1 or max_k > 5:
+            raise ValueError("max_k for exponential must be in 1..5.")
         lam = Fraction(rate)
         if lam <= 0:
             raise ValueError("Exponential rate must be positive.")
@@ -506,8 +623,8 @@ def exact_gilbreath_expectations(
         )
 
     if dist == "uniform":
-        if max_k < 1 or max_k > 4:
-            raise ValueError("max_k for uniform must be in 1..4.")
+        if max_k < 1 or max_k > 5:
+            raise ValueError("max_k for uniform must be in 1..5.")
         rationals = [Fraction(1, 2)]
         for k in range(1, max_k + 1):
             u_rates = tuple(Fraction(1) for _ in range(k))
@@ -1020,4 +1137,207 @@ def certify_exp_gilbreath_hoeffding(
         empirical_means=trunc_means,
         certified_intervals=intervals,
         certified_strict_decay_steps=strict_decay_steps,
+    )
+
+
+def certify_empirical_bernstein_interval(
+    sample_mean: float,
+    sample_var: float,
+    num_samples: int,
+    *,
+    delta: float = 1e-4,
+    lower_bound: float = 0.0,
+    upper_bound: float = 1.0,
+    dps: int = DEFAULT_DPS,
+) -> CertifiedInterval:
+    """Rigorous outward-rounded Maurer-Pontil (2009, Thm 4) Empirical-Bernstein (1 - delta) CI.
+
+    For i.i.d. Z_1, ..., Z_n in [a, b] with unbiased sample variance V_n (ddof=1):
+        P(|mean(Z) - E[Z]| >= r) <= delta,
+        r = sqrt(2 * V_n * ln(4 / delta) / n) + 7 * (b - a) * ln(4 / delta) / (3 * (n - 1)).
+
+    Tighter than Hoeffding by O(1 / std(Z)) when std(Z) << (b - a).
+    """
+    if num_samples < 2:
+        raise ValueError("num_samples must be >= 2 for Empirical-Bernstein.")
+    if sample_var < 0.0:
+        raise ValueError("sample_var must be nonnegative.")
+    if not (0.0 < delta < 1.0):
+        raise ValueError("delta must lie in (0, 1).")
+    if lower_bound > upper_bound:
+        raise ValueError("lower_bound must be <= upper_bound.")
+    _set_iv_dps(dps)
+
+    span = CertifiedInterval.from_bounds(upper_bound - lower_bound, upper_bound - lower_bound, dps)
+    var_iv = CertifiedInterval.from_bounds(sample_var, sample_var, dps)
+    log_term = iv_log(
+        CertifiedInterval.from_int(4, dps) / CertifiedInterval.from_bounds(delta, delta, dps)
+    )
+    term1 = iv_sqrt(
+        CertifiedInterval.from_int(2, dps)
+        * var_iv
+        * log_term
+        / CertifiedInterval.from_int(num_samples, dps)
+    )
+    term2 = (
+        CertifiedInterval.from_int(7, dps)
+        * span
+        * log_term
+        / CertifiedInterval.from_int(3 * (num_samples - 1), dps)
+    )
+    radius = term1 + term2
+
+    mean_iv = CertifiedInterval.from_bounds(sample_mean, sample_mean, dps)
+    lo_raw = max(iv.mpf(lower_bound).a, (mean_iv - radius).raw.a)
+    hi_raw = min(iv.mpf(upper_bound).b, (mean_iv + radius).raw.b)
+    return CertifiedInterval(iv.mpf([lo_raw, hi_raw]), dps)
+
+
+@dataclass(frozen=True)
+class BernsteinSequenceResult:
+    """Certified Empirical-Bernstein enclosures for correlated e_k (k = 0..max_depth)."""
+
+    distribution: str
+    max_depth: int
+    num_samples: int
+    delta_per_depth: float
+    union_delta: float
+    seed: int
+    empirical_means: list[float]
+    empirical_stds: list[float]
+    certified_intervals: list[CertifiedInterval]
+    certified_strict_decay_steps: list[int]
+    certified_rebound_steps: list[int]
+    effective_decay_factor_interval: CertifiedInterval | None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "distribution": self.distribution,
+            "max_depth": self.max_depth,
+            "num_samples": self.num_samples,
+            "delta_per_depth": self.delta_per_depth,
+            "union_delta": self.union_delta,
+            "seed": self.seed,
+            "rows": [
+                {
+                    "k": k,
+                    "empirical_mean": m,
+                    "empirical_std": s,
+                    "bernstein_interval": ci.to_dict(),
+                }
+                for k, (m, s, ci) in enumerate(
+                    zip(self.empirical_means, self.empirical_stds, self.certified_intervals)
+                )
+            ],
+            "certified_strict_decay_steps": self.certified_strict_decay_steps,
+            "certified_rebound_steps": self.certified_rebound_steps,
+            "effective_decay_factor_interval": (
+                self.effective_decay_factor_interval.to_dict()
+                if self.effective_decay_factor_interval is not None
+                else None
+            ),
+        }
+
+
+def certify_gilbreath_bernstein_sequence(
+    distribution: str = "exponential",
+    *,
+    max_depth: int = 25,
+    num_samples: int = 30_000,
+    cutoff: float = 16.0,
+    delta: float = 1e-4,
+    seed: int = 202607,
+    dps: int = DEFAULT_DPS,
+) -> BernsteinSequenceResult:
+    """Certify tight outward-rounded Maurer-Pontil Empirical-Bernstein enclosures for
+    correlated e_k = E[X_k(1)] at k = 0..max_depth (e.g. k = 0..25), detecting both
+    certified strict decay steps (e_{k+1} < e_k) and certified oscillation rebounds
+    (e_{k+1} > e_k), plus an outward-rounded enclosure for (e_{max_depth} / e_0)^(1/max_depth).
+    """
+    if max_depth < 1:
+        raise ValueError("max_depth must be >= 1.")
+    if num_samples < 10:
+        raise ValueError("num_samples must be >= 10.")
+
+    _set_iv_dps(dps)
+    dist = distribution.lower()
+    rng = np.random.default_rng(seed)
+
+    if dist == "uniform":
+        row = rng.random((num_samples, max_depth + 1), dtype=np.float64)
+        upper = 1.0
+        dist_label = "uniform_0_1_correlated_bernstein"
+    elif dist == "exponential":
+        if cutoff <= 0.0:
+            raise ValueError("cutoff must be positive.")
+        row = rng.exponential(1.0, size=(num_samples, max_depth + 1))
+        upper = cutoff
+        dist_label = f"exponential_1_correlated_bernstein_B{cutoff:g}"
+    else:
+        raise ValueError(f"Unsupported distribution for Bernstein sequence: {distribution!r}")
+
+    means: list[float] = []
+    stds: list[float] = []
+    variances: list[float] = []
+
+    def _record(col: np.ndarray) -> None:
+        z = np.minimum(col, upper) if dist == "exponential" else col
+        means.append(float(np.mean(z)))
+        v = float(np.var(z, ddof=1))
+        variances.append(v)
+        stds.append(math.sqrt(max(0.0, v)))
+
+    _record(row[:, 0])
+    for _ in range(max_depth):
+        row = np.abs(np.diff(row, axis=1))
+        _record(row[:, 0])
+
+    delta_each = delta / (max_depth + 1)
+    single_tail_moment: CertifiedInterval | None = None
+    if dist == "exponential":
+        b_iv = CertifiedInterval.from_bounds(cutoff, cutoff, dps)
+        single_tail_moment = (b_iv + 1) * iv_exp(CertifiedInterval.from_int(0, dps) - b_iv)
+
+    intervals: list[CertifiedInterval] = []
+    for k, (m, v) in enumerate(zip(means, variances)):
+        base_ci = certify_empirical_bernstein_interval(
+            m,
+            v,
+            num_samples,
+            delta=delta_each,
+            lower_bound=0.0,
+            upper_bound=upper,
+            dps=dps,
+        )
+        if single_tail_moment is not None:
+            tail_err = CertifiedInterval.from_int(k + 1, dps) * single_tail_moment
+            intervals.append(CertifiedInterval(iv.mpf([base_ci.raw.a, (base_ci + tail_err).raw.b]), dps))
+        else:
+            intervals.append(base_ci)
+
+    strict_decay_steps = [
+        k + 1 for k in range(max_depth) if intervals[k + 1].is_strictly_less_than(intervals[k])
+    ]
+    rebound_steps = [
+        k + 1 for k in range(max_depth) if intervals[k].is_strictly_less_than(intervals[k + 1])
+    ]
+
+    eff_decay: CertifiedInterval | None = None
+    if intervals[0].is_strictly_positive() and intervals[-1].is_strictly_positive():
+        ratio_total = intervals[-1] / intervals[0]
+        eff_decay = iv_exp(iv_log(ratio_total) / CertifiedInterval.from_int(max_depth, dps))
+
+    return BernsteinSequenceResult(
+        distribution=dist_label,
+        max_depth=max_depth,
+        num_samples=num_samples,
+        delta_per_depth=delta_each,
+        union_delta=delta,
+        seed=seed,
+        empirical_means=means,
+        empirical_stds=stds,
+        certified_intervals=intervals,
+        certified_strict_decay_steps=strict_decay_steps,
+        certified_rebound_steps=rebound_steps,
+        effective_decay_factor_interval=eff_decay,
     )

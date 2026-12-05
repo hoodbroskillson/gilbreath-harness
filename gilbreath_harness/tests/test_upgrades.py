@@ -292,3 +292,96 @@ def test_deep_prime_scan_and_cli_campaign():
     data = json.loads(proc.stdout)
     assert data["cramer_threshold_sweep_prefix_2_3"]["critical_threshold_c_min_broken"] == 1.6
     assert data["deep_prime_obstruction_scan"]["scales"][0]["prime_count"] == 1_229
+
+
+# ---------------------------------------------------------------------------
+# Phase 2 Upgrades: Exact e_5 + Bernstein k=0..25, Multi-Step/3-Window Lyapunov,
+# and Parallel Bit-Packed Checkpointed Rust Verifier
+# ---------------------------------------------------------------------------
+
+
+def test_bernstein_k25_encloses_exact_e0_through_e5_and_beats_hoeffding():
+    from gilbreath_harness.continuous.interval_model import (
+        certify_gilbreath_bernstein_sequence,
+        certify_uniform_gilbreath_hoeffding,
+    )
+
+    exp_b = certify_gilbreath_bernstein_sequence(
+        "exponential", max_depth=25, num_samples=25_000, cutoff=16.0, delta=1e-4, seed=202607
+    )
+    unif_b = certify_gilbreath_bernstein_sequence(
+        "uniform", max_depth=25, num_samples=25_000, delta=1e-4, seed=202607
+    )
+    assert len(exp_b.certified_intervals) == 26
+    assert len(unif_b.certified_intervals) == 26
+    assert exp_b.effective_decay_factor_interval is not None
+    assert exp_b.effective_decay_factor_interval.hi_float < 1.0
+    assert unif_b.effective_decay_factor_interval is not None
+    assert unif_b.effective_decay_factor_interval.hi_float < 1.0
+
+    # Certified exact rationals through k = 5 (including exact e_5!)
+    exact_exp_e5 = [
+        Fraction(1, 1),
+        Fraction(1, 1),
+        Fraction(7, 9),
+        Fraction(227, 288),
+        Fraction(778959731701, 1447295850000),
+        Fraction(14008668886481596262550223816901, 25320304994525128311856832700000),
+    ]
+    exact_unif_e5 = [
+        Fraction(1, 2),
+        Fraction(1, 3),
+        Fraction(1, 4),
+        Fraction(53, 270),
+        Fraction(2977, 19200),
+        Fraction(67049206137770159, 538067137608000000),
+    ]
+    for k, q in enumerate(exact_exp_e5):
+        assert exp_b.certified_intervals[k].contains_fraction(q), f"Exp Bernstein missed e_{k}"
+    for k, q in enumerate(exact_unif_e5):
+        assert unif_b.certified_intervals[k].contains_fraction(q), f"Unif Bernstein missed e_{k}"
+
+    # Verify Empirical-Bernstein is strictly tighter than Hoeffding at k = 8
+    unif_h = certify_uniform_gilbreath_hoeffding(
+        max_depth=8, num_samples=25_000, delta=1e-4, seed=202607
+    )
+    assert unif_b.certified_intervals[8].width < unif_h.certified_intervals[8].width
+
+
+def test_multistep_and_3window_lyapunov_modulo_zero_d_blocks():
+    from gilbreath_harness.adversarial.lyapunov import (
+        is_zero_d_invariant_row,
+        run_multistep_and_3window_suite,
+    )
+
+    assert is_zero_d_invariant_row((0, 4, 4, 0, 4))
+    assert not is_zero_d_invariant_row((0, 2, 2, 0, 2))
+    assert not is_zero_d_invariant_row((0, 4, 2, 0, 4))
+
+    suite = run_multistep_and_3window_suite(max_half_val=2, row_length=5)
+    # 2-step pairwise and 1-step 3-window potentials become Z3-certified feasible!
+    assert suite["pairwise_step2_open_unrestricted"]["feasible"] is True
+    assert suite["pairwise_step2_open_unrestricted"]["z3_verified"] is True
+    assert suite["pairwise_step2_circular_mod_0d"]["feasible"] is True
+    assert suite["pairwise_step2_circular_mod_0d"]["z3_verified"] is True
+    assert suite["three_window_step1_open_mod_0d"]["feasible"] is True
+    assert suite["three_window_step1_open_mod_0d"]["z3_verified"] is True
+    assert suite["three_window_step1_circular_mod_0d"]["feasible"] is True
+    assert suite["three_window_step1_circular_mod_0d"]["z3_verified"] is True
+
+
+def test_rust_verifier_parallel_bitpacked_checkpoint_symbols():
+    rust_src = (REPO_ROOT / "gilbreath_harness" / "rust_verifier" / "src" / "main.rs").read_text(
+        encoding="utf-8"
+    )
+    for sym in (
+        "fn sha256_bytes",
+        "fn sieve_segment_bitpacked",
+        "thread::scope",
+        "pub fn save_checkpoint",
+        "pub fn load_checkpoint",
+        "pub fn verify_up_to_parallel",
+        "test_parallel_matches_single_thread_hash_identically",
+        "test_checkpoint_save_and_resume_exact_continuity",
+    ):
+        assert sym in rust_src, f"Missing upgraded Rust symbol: {sym}"
