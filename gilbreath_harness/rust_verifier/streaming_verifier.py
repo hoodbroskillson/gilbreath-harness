@@ -63,6 +63,12 @@ class AuditReport:
     verified_rows: int
     pi_checkpoints: list[dict[str, Any]]
     elapsed_ms: float
+    # Reported only by the Rust backend; None for the Python backends.
+    max_gap_observed: int | None = None
+    odlyzko_ratio: float | None = None
+    threads_used: int | None = None
+    segments_processed: int | None = None
+    audit_sha256: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
