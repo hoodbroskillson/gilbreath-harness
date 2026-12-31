@@ -10,6 +10,7 @@ Pytest suite for Track 3 of `gilbreath_harness/`:
 
 from __future__ import annotations
 
+import dataclasses
 import importlib.util
 import re
 import shutil
@@ -152,6 +153,15 @@ def test_rust_crate_structure():
         assert required in rs_text
 
 
+def test_rust_json_keys_match_python_audit_report():
+    """The Rust JSON report and the Python AuditReport must have the same fields (no cargo needed)."""
+    rs_text = (RUST_DIR / "src" / "main.rs").read_text(encoding="utf-8")
+    to_json = rs_text.split("pub fn to_json", 1)[1].split("concat!(", 1)[1].split("),", 1)[0]
+    rust_keys = set(re.findall(r'^\s*"  \\"(\w+)\\":', to_json, flags=re.MULTILINE))
+    python_keys = {f.name for f in dataclasses.fields(streaming_verifier.AuditReport)}
+    assert rust_keys == python_keys
+
+
 def test_rust_cargo_test_if_installed():
     """If `cargo` is installed on PATH, run `cargo test` and cross-check Rust vs Python."""
     cargo_exe = shutil.which("cargo")
@@ -172,6 +182,8 @@ def test_rust_cargo_test_if_installed():
     py_rep = streaming_verifier.verify_streaming_numpy(limit_x=100_000, barrier_k=70)
     assert rust_rep.prime_count == py_rep.prime_count == 9_592
     assert rust_rep.minimal_k_observed == py_rep.minimal_k_observed == 65
+    assert rust_rep.max_gap_observed == 72  # largest prime gap below 100,000 (31,397 to 31,469)
+    assert len(rust_rep.audit_sha256) == 64
     assert rust_rep.prefix_ok and rust_rep.barrier_ok and rust_rep.parity_ok and rust_rep.pi_checks_ok
 
 
